@@ -1,0 +1,169 @@
+// Package config loads and validates application configuration from
+// environment variables and CLI flags.
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// Config is the fully resolved runtime configuration of the server.
+type Config struct {
+	// Host and port the HTTP server listens on.
+	Host string
+	Port int
+
+	// DataDir stores notebooks, tmux socket and runtime downloads.
+	DataDir string
+
+	// TmuxEnabled toggles running cells inside tmux sessions.
+	TmuxEnabled bool
+
+	// TmuxBinary is the path to the tmux executable ("" = find in PATH).
+	TmuxBinary string
+
+	// DefaultShell is the shell used for bash cells.
+	DefaultShell string
+
+	// PythonRoot is the directory holding the standalone python runtime.
+	PythonRoot string
+	// BunRoot is the directory holding the standalone bun runtime.
+	BunRoot string
+
+	// AutoDownload enables downloading standalone runtimes when missing.
+	AutoDownload bool
+
+	// ShareMode is "public", "private" or "off" (no zrok share).
+	ShareMode string
+
+	// ZrokToken is the account token used to enable the zrok environment.
+	ZrokToken string
+
+	// WorkDir is the default working directory for cell execution.
+	WorkDir string
+}
+
+// FromEnv builds a Config from environment variables, applying defaults.
+// It does not fail if values are missing; it fills sensible defaults.
+func FromEnv() *Config {
+	c := &Config{
+		Host:        getEnv("NB_HOST", "127.0.0.1"),
+		Port:        getEnvInt("NB_PORT", 7400),
+		DataDir:     getEnv("NB_DATA_DIR", defaultDataDir()),
+		TmuxEnabled: getEnvBool("NB_TMUX", false),
+		TmuxBinary:  getEnv("NB_TMUX_BIN", ""),
+		DefaultShell: getEnv("NB_SHELL", defaultShell()),
+		PythonRoot:  getEnv("NB_PYTHON_ROOT", ""),
+		BunRoot:     getEnv("NB_BUN_ROOT", ""),
+		AutoDownload: getEnvBool("NB_AUTO_DL", false),
+		ShareMode:   strings.ToLower(getEnv("NB_SHARE_MODE", "off")),
+		ZrokToken:   getEnv("NB_ZROK_TOKEN", ""),
+		WorkDir:     getEnv("NB_WORK_DIR", ""),
+	}
+	if c.PythonRoot == "" {
+		c.PythonRoot = filepath.Join(c.DataDir, "python")
+	}
+	if c.BunRoot == "" {
+		c.BunRoot = filepath.Join(c.DataDir, "bun")
+	}
+	if c.WorkDir == "" {
+		c.WorkDir = filepath.Join(c.DataDir, "work")
+	}
+	if !isShareMode(c.ShareMode) {
+		c.ShareMode = "off"
+	}
+	return c
+}
+
+// Validate returns an error when required configuration is inconsistent.
+func (c *Config) Validate() error {
+	if c.Port <= 0 || c.Port > 65535 {
+		return fmt.Errorf("invalid port %d", c.Port)
+	}
+	if !isShareMode(c.ShareMode) {
+		return fmt.Errorf("invalid share mode %q (want public, private or off)", c.ShareMode)
+	}
+	if c.ShareMode != "off" && c.ZrokToken == "" {
+		return fmt.Errorf("NB_ZROK_TOKEN is required when share mode is %q", c.ShareMode)
+	}
+	return nil
+}
+
+// HTTPAddr returns the listen address.
+func (c *Config) HTTPAddr() string {
+	return fmt.Sprintf("%s:%d", c.Host, c.Port)
+}
+
+// NotebookDir is where notebook JSON files are persisted.
+func (c *Config) NotebookDir() string {
+	return filepath.Join(c.DataDir, "notebooks")
+}
+
+// TmuxSocketDir is where tmux sockets are created.
+func (c *Config) TmuxSocketDir() string {
+	return filepath.Join(c.DataDir, "tmux")
+}
+
+// EnsureDirs creates every directory the app relies upon.
+func (c *Config) EnsureDirs() error {
+	for _, d := range []string{c.DataDir, c.NotebookDir(), c.TmuxSocketDir(), c.PythonRoot, c.BunRoot, c.WorkDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return fmt.Errorf("create %s: %w", d, err)
+		}
+	}
+	return nil
+}
+
+func isShareMode(m string) bool {
+	switch m {
+	case "public", "private", "off":
+		return true
+	}
+	return false
+}
+
+func defaultDataDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		if hd := os.Getenv("HOME"); hd != "" {
+			return filepath.Join(hd, ".go-notebook")
+		}
+		return ".go-notebook-data"
+	}
+	return filepath.Join(home, ".go-notebook")
+}
+
+func defaultShell() string {
+	if s := os.Getenv("SHELL"); s != "" {
+		return s
+	}
+	return "/bin/bash"
+}
+
+func getEnv(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func getEnvInt(key string, def int) int {
+	if v := os.Getenv(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func getEnvBool(key string, def bool) bool {
+	if v := os.Getenv(key); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
+		}
+	}
+	return def
+}

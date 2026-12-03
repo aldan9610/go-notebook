@@ -1,0 +1,24 @@
+# Binaries
+bin/
+dist/
+build/bin/
+
+# Runtime data (per-machine)
+data/
+*.db
+.env
+.env.local
+
+# Tools (downloaded, not vendored)
+tools/
+
+# Node (only web/assets-src is committed; built output is vendored though)
+node_modules/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test artifacts
+coverage.out
+*.test

@@ -1,0 +1,82 @@
+package config
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func TestFromEnvDefaults(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("NB_PORT", "")
+	t.Setenv("NB_HOST", "")
+	t.Setenv("NB_DATA_DIR", dir)
+	t.Setenv("NB_SHARE_MODE", "")
+	t.Setenv("NB_ZROK_TOKEN", "")
+
+	c := FromEnv()
+	if c.Port != 7400 {
+		t.Errorf("default port = %d, want 7400", c.Port)
+	}
+	if c.Host != "127.0.0.1" {
+		t.Errorf("default host = %q, want 127.0.0.1", c.Host)
+	}
+	if c.ShareMode != "off" {
+		t.Errorf("default share mode = %q, want off", c.ShareMode)
+	}
+	if want := filepath.Join(dir, "python"); c.PythonRoot != want {
+		t.Errorf("python root = %q, want %q", c.PythonRoot, want)
+	}
+}
+
+func TestValidateShareModeRequiresToken(t *testing.T) {
+	t.Setenv("NB_SHARE_MODE", "")
+	c := FromEnv()
+	c.ShareMode = "public"
+	if err := c.Validate(); err == nil {
+		t.Error("expected error when share mode public without token")
+	}
+	c.ZrokToken = "tok"
+	if err := c.Validate(); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestValidateInvalidShareMode(t *testing.T) {
+	c := &Config{ShareMode: "bogus", Port: 1000}
+	if err := c.Validate(); err == nil {
+		t.Error("expected error for invalid share mode")
+	}
+}
+
+func TestValidatePort(t *testing.T) {
+	c := &Config{ShareMode: "off", Port: 99999}
+	if err := c.Validate(); err == nil {
+		t.Error("expected error for invalid port")
+	}
+}
+
+func TestHTTPAddr(t *testing.T) {
+	c := &Config{Host: "0.0.0.0", Port: 8080}
+	if got := c.HTTPAddr(); got != "0.0.0.0:8080" {
+		t.Errorf("HTTPAddr = %q", got)
+	}
+}
+
+func TestEnsureDirs(t *testing.T) {
+	dir := t.TempDir()
+	c := &Config{
+		Port:       7400,
+		DataDir:    dir,
+		PythonRoot: filepath.Join(dir, "python"),
+		BunRoot:    filepath.Join(dir, "bun"),
+		WorkDir:    filepath.Join(dir, "work"),
+	}
+	if err := c.EnsureDirs(); err != nil {
+		t.Fatalf("EnsureDirs: %v", err)
+	}
+	for _, d := range []string{dir, c.PythonRoot, c.BunRoot, c.NotebookDir(), c.TmuxSocketDir()} {
+		if _, err := filepath.Abs(d); err != nil {
+			t.Errorf("dir %q not usable: %v", d, err)
+		}
+	}
+}
