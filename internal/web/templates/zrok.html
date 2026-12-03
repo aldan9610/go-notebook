@@ -1,0 +1,37 @@
+{{define "zrokPanel"}}
+<div id="zrok-panel" class="zrok-panel"{{if .OOB}} hx-swap-oob="true"{{end}}>
+{{if .Error}}<div class="alert alert-error alert-sm"><span>{{.Error}}</span></div>{{end}}
+{{if not .Enabled}}
+<h4 class="panel-title">Compartir con zrok</h4>
+<p class="hint">Habilita tu cuenta para publicar esta interfaz o cualquier servicio local del servidor con una URL pública o privada.</p>
+<form class="stack" hx-post="/ui/zrok/enable" hx-swap="none">
+<input class="input input-sm input-bordered" type="password" name="token" placeholder="Token de cuenta zrok" autocomplete="off" required aria-label="Token de cuenta zrok">
+<button class="btn btn-sm btn-primary" type="submit">Habilitar zrok</button>
+</form>
+{{else}}
+<h4 class="panel-title">Compartir con zrok</h4>
+<form class="stack" hx-post="/ui/zrok/share" hx-swap="none">
+<input class="input input-sm input-bordered font-mono" type="text" name="target" placeholder="host:port del servicio (vacío = esta interfaz)" aria-label="Servicio local a compartir">
+<select class="select select-sm select-bordered" name="mode" aria-label="Tipo de recurso compartido">
+<option value="public">Público</option>
+<option value="private">Privado</option>
+</select>
+<button class="btn btn-sm btn-primary" type="submit">Compartir</button>
+</form>
+<p class="hint">Un recurso <strong>público</strong> abre sin contraseña; uno <strong>privado</strong> exige el cliente zrok o la extensión de navegador.</p>
+{{if not .Shares}}<p class="hint">Sin recursos compartidos.</p>{{end}}
+<ul class="share-list">
+{{range .Shares}}
+<li class="share">
+<div class="share-head">
+<span class="badge badge-sm {{if eq .Mode "public"}}badge-success{{else}}badge-info{{end}}">{{.Mode}}</span>
+{{if .IsUI}}<span class="share-name">interfaz</span>{{else}}<span class="share-name font-mono">{{.Target}}</span>{{end}}
+</div>
+{{range .Endpoints}}<a class="share-url" href="{{.}}" target="_blank" rel="noopener">{{.}}</a>{{end}}
+<button class="btn btn-xs btn-error btn-outline" type="button" hx-delete="/ui/zrok/shares/{{.Token}}" hx-swap="none">Dejar de compartir</button>
+</li>
+{{end}}
+</ul>
+{{end}}
+</div>
+{{end}}

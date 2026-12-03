@@ -12,8 +12,8 @@ data/
 # Tools (downloaded, not vendored)
 tools/
 
-# Node (only web/assets-src is committed; built output is vendored though)
-node_modules/
+# Node dependencies of the CSS build, vendored so builds work offline
+/web/node_modules/
 
 # OS
 .DS_Store

@@ -1,0 +1,146 @@
+{{/*
+  Cells: a code cell (editor + live output) or a Markdown text cell.
+  Parts (gutter, tools, output, footer) are rendered on their own with
+  hx-swap-oob so HTMX refreshes a running cell without touching its editor.
+*/}}
+
+{{define "cell"}}{{if .IsText}}{{template "textCell" .}}{{else}}{{template "codeCell" .}}{{end}}{{end}}
+
+{{define "cellGutter"}}
+<div class="cell-gutter" id="gutter-{{.ID}}"{{if .Part}} hx-swap-oob="true"{{end}}>
+{{if .Active}}
+<button class="run-btn stop" type="button" title="Detener celda" aria-label="Detener celda" hx-post="/ui/notebooks/{{.NotebookID}}/cells/{{.ID}}/stop" hx-swap="none">■</button>
+<span class="exec-count" title="Número de ejecuciones">[{{.ExecCount}}]</span>
+{{else}}
+<button class="run-btn" type="button" title="Ejecutar celda (Ctrl+Enter)" aria-label="Ejecutar celda" hx-post="/ui/notebooks/{{.NotebookID}}/cells/{{.ID}}/run" hx-vals="js:{...nb.cellValues('{{.ID}}')}" hx-swap="none">▶</button>
+<span class="exec-count{{if not .HasRun}} empty{{end}}" title="Número de ejecuciones">[{{if .HasRun}}{{.ExecCount}}{{else}}&nbsp;{{end}}]</span>
+{{end}}
+</div>
+{{end}}
+
+{{define "cellTools"}}
+<div class="cell-tools" id="tools-{{.ID}}"{{if .Part}} hx-swap-oob="true"{{end}}>
+<select class="select select-bordered select-xs lang-select" aria-label="Lenguaje de la celda" hx-put="/ui/notebooks/{{.NotebookID}}/cells/{{.ID}}" hx-trigger="change" hx-vals="js:{...nb.metaValues('{{.ID}}')}" hx-swap="none">
+<option value="bash"{{if .Bash}} selected{{end}}>Bash</option>
+<option value="python"{{if .Python}} selected{{end}}>Python</option>
+<option value="bun"{{if .Bun}} selected{{end}}>JavaScript / TypeScript</option>
+</select>
+<label class="tmux-toggle{{if not .TmuxAvailable}} disabled{{end}}" title="{{if .TmuxAvailable}}Ejecutar dentro de una sesión de tmux{{else}}tmux no está instalado en el servidor{{end}}">
+<input type="checkbox" class="checkbox checkbox-xs"{{if .UseTmux}} checked{{end}}{{if not .TmuxAvailable}} disabled{{end}} hx-put="/ui/notebooks/{{.NotebookID}}/cells/{{.ID}}" hx-trigger="change" hx-vals="js:{...nb.metaValues('{{.ID}}')}" hx-swap="none">
+<span>tmux</span>
+</label>
+<span class="flex-1"></span>
+<div class="cell-menu">
+<button class="cell-btn" type="button" title="Convertir en celda de texto" hx-put="/ui/notebooks/{{.NotebookID}}/cells/{{.ID}}" hx-vals="js:{kind:'text', source: nb.source('{{.ID}}')}" hx-swap="none">Md</button>
+<button class="cell-btn" type="button" title="Subir celda" hx-post="/ui/notebooks/{{.NotebookID}}/cells/{{.ID}}/move" hx-vals="js:{delta:-1, source: nb.source('{{.ID}}')}" hx-swap="none">↑</button>
+<button class="cell-btn" type="button" title="Bajar celda" hx-post="/ui/notebooks/{{.NotebookID}}/cells/{{.ID}}/move" hx-vals="js:{delta:1, source: nb.source('{{.ID}}')}" hx-swap="none">↓</button>
+<button class="cell-btn" type="button" title="Limpiar salida" hx-post="/ui/notebooks/{{.NotebookID}}/cells/{{.ID}}/clear" hx-swap="none">⌫</button>
+<button class="cell-btn danger" type="button" title="Eliminar celda" hx-delete="/ui/notebooks/{{.NotebookID}}/cells/{{.ID}}" hx-confirm="¿Eliminar esta celda?" hx-target="#cell-{{.ID}}" hx-swap="outerHTML swap:150ms">🗑</button>
+</div>
+</div>
+{{end}}
+
+{{define "cellOutput"}}
+<div class="cell-output{{if not .HasOutput}} empty{{end}}{{if .Active}} live{{end}}" id="out-{{.ID}}"{{if .Part}} hx-swap-oob="true"{{end}}>
+<pre class="output-text">{{if .HasOutput}}{{.OutputHTML}}{{else}}<span class="output-hint">La salida aparecerá aquí</span>{{end}}</pre>
+</div>
+{{end}}
+
+{{define "runtimeMissing"}}
+<div class="cell-output missing" id="out-{{.ID}}"{{if .Part}} hx-swap-oob="true"{{end}}>
+<div class="runtime-missing">
+<strong>El runtime {{.LanguageLabel}} aún no está instalado.</strong>
+<span>Se descarga una versión independiente en el servidor la primera vez que se usa.</span>
+<button class="btn btn-primary btn-xs" type="button" hx-post="/ui/runtimes/install" hx-vals='{"language":"{{.Language}}"}' hx-swap="none">Instalar {{.LanguageLabel}}</button>
+</div>
+</div>
+{{end}}
+
+{{define "cellFoot"}}
+<div class="cell-foot" id="foot-{{.ID}}"{{if .Part}} hx-swap-oob="true"{{end}}>
+{{if .Active}}<span class="status running"><span class="loading loading-spinner loading-xs"></span>Ejecutando{{if .UseTmux}} en tmux{{end}}…</span>
+{{else if .HasRun}}
+<span class="status {{lower .Status}}">{{.StatusLabel}}</span>
+{{if .Failed}}<span class="meta">código de salida {{.ExitCode}}</span>{{end}}
+<span class="meta">{{.Duration}}</span>
+{{if .FinishedClock}}<span class="meta">{{.FinishedClock}}</span>{{end}}
+{{if .Truncated}}<span class="meta warn">salida truncada a 1 MiB</span>{{end}}
+{{end}}
+</div>
+{{end}}
+
+{{define "codeCell"}}
+<section class="cell code-cell{{if .Active}} running{{end}}" id="cell-{{.ID}}" data-cell="{{.ID}}" data-kind="code"{{if .New}} data-new="1"{{end}}{{if .OOB}} hx-swap-oob="{{.OOB}}"{{end}}>
+{{template "cellGutter" .}}
+<div class="cell-main">
+{{template "cellTools" .}}
+<div class="cell-editor" id="editor-{{.ID}}">
+<textarea class="cell-source" data-mode="{{.Mode}}" spellcheck="false" aria-label="Código de la celda">{{.Source}}</textarea>
+</div>
+{{template "cellOutput" .}}
+{{template "cellFoot" .}}
+</div>
+</section>
+{{end}}
+
+{{define "textCell"}}
+<section class="cell text-cell" id="cell-{{.ID}}" data-cell="{{.ID}}" data-kind="text"{{if .New}} data-new="1"{{end}}{{if .OOB}} hx-swap-oob="{{.OOB}}"{{end}}>
+<div class="cell-gutter" id="gutter-{{.ID}}"{{if .Part}} hx-swap-oob="true"{{end}}>
+<button class="cell-btn" type="button" title="Editar texto" data-edit="{{.ID}}">✎</button>
+</div>
+<div class="cell-main">
+<div class="cell-tools" id="tools-{{.ID}}"{{if .Part}} hx-swap-oob="true"{{end}}>
+<span class="badge badge-ghost badge-sm">Texto</span>
+<span class="flex-1"></span>
+<div class="cell-menu">
+<button class="cell-btn" type="button" title="Editar texto" data-edit="{{.ID}}">✎</button>
+<button class="cell-btn" type="button" title="Convertir en celda de código" hx-put="/ui/notebooks/{{.NotebookID}}/cells/{{.ID}}" hx-vals="js:{kind:'code', source: nb.source('{{.ID}}')}" hx-swap="none">&lt;/&gt;</button>
+<button class="cell-btn" type="button" title="Subir celda" hx-post="/ui/notebooks/{{.NotebookID}}/cells/{{.ID}}/move" hx-vals="js:{delta:-1, source: nb.source('{{.ID}}')}" hx-swap="none">↑</button>
+<button class="cell-btn" type="button" title="Bajar celda" hx-post="/ui/notebooks/{{.NotebookID}}/cells/{{.ID}}/move" hx-vals="js:{delta:1, source: nb.source('{{.ID}}')}" hx-swap="none">↓</button>
+<button class="cell-btn danger" type="button" title="Eliminar celda" hx-delete="/ui/notebooks/{{.NotebookID}}/cells/{{.ID}}" hx-confirm="¿Eliminar esta celda?" hx-target="#cell-{{.ID}}" hx-swap="outerHTML swap:150ms">🗑</button>
+</div>
+</div>
+<div class="md-view prose" id="view-{{.ID}}"></div>
+<div class="cell-editor" id="editor-{{.ID}}">
+<textarea class="cell-source" data-mode="markdown" spellcheck="false" aria-label="Texto Markdown de la celda">{{.Source}}</textarea>
+</div>
+<div class="cell-foot" id="foot-{{.ID}}"{{if .Part}} hx-swap-oob="true"{{end}}>
+<span class="meta">{{if .Source}}Markdown{{else}}Celda de texto vacía: pulsa el lápiz para escribirla{{end}}</span>
+</div>
+</div>
+</section>
+{{end}}
+
+{{/* Response of "run": the parts that changed, plus the status line. */}}
+{{define "runStarted"}}
+{{range .Views}}
+{{if .Missing}}{{template "runtimeMissing" .}}{{else}}{{template "cellOutput" .}}{{template "cellFoot" .}}{{end}}
+{{template "cellGutter" .}}
+{{end}}
+{{template "nbStats" .}}
+{{end}}
+
+{{/* Periodic poll: gutters of every cell, output+footer of running or recently finished cells. */}}
+{{define "activity"}}
+{{range .Views}}
+{{if .Fresh}}{{if .Missing}}{{template "runtimeMissing" .}}{{else}}{{template "cellOutput" .}}{{template "cellFoot" .}}{{end}}{{end}}
+{{template "cellGutter" .}}
+{{end}}
+{{template "nbStats" .}}
+{{end}}
+
+{{define "cellsOOB"}}{{range .}}{{template "cell" .}}{{end}}{{end}}
+
+{{/* htmx inserts the children of an out-of-band element, so a new cell
+     travels inside a wrapper carrying the swap position. */}}
+{{define "newCell"}}<div hx-swap-oob="{{.OOB}}">{{template "cell" .Cell}}</div>{{end}}
+
+{{/* the browser reorders the existing cells to match data-order */}}
+{{define "cellOrder"}}<div id="cell-order" class="hidden" hx-swap-oob="true" data-nb="{{.NotebookID}}" data-order="{{.Order}}"></div>{{end}}
+
+{{define "nbStats"}}
+<div id="nb-stats" class="nb-stats"{{if .OOB}} hx-swap-oob="true"{{end}} hx-get="/ui/notebooks/{{.NotebookID}}/activity" hx-trigger="every {{.Interval}}ms" hx-swap="none">
+<span>{{.Cells}} celda{{if ne .Cells 1}}s{{end}}</span>
+{{if .Running}}<span class="running">{{.Running}} en ejecución</span>{{end}}
+</div>
+{{end}}

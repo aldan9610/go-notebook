@@ -1,0 +1,20 @@
+{{/* Runtime chips of the header: the system shell is always ready; python and bun show install state. */}}
+{{define "runtimeChips"}}
+<div id="rt-chips" class="rt-chips"{{if .OOB}} hx-swap-oob="true"{{end}}{{if .Installing}} hx-get="/ui/runtimes" hx-trigger="every 1s" hx-swap="none"{{end}}>
+{{range .Runtimes}}
+<span class="rt-chip {{if .Ready}}ok{{else if .Installing}}busy{{else if .Error}}err{{else}}missing{{end}}" title="{{.Label}}{{if .Error}}: {{.Error}}{{end}}">
+<span class="dot"></span><span class="rt-name">{{.Label}}</span>
+{{if .Ready}}
+<span class="rt-state">listo</span>
+{{else if .Installing}}
+<span class="rt-state">instalando</span>
+<span class="rt-progress{{if lt .Progress 0.0}} indeterminate{{end}}">{{if ge .Progress 0.0}}<span style="width:{{pct .Progress}}"></span>{{end}}</span>
+{{else if .Error}}
+<button class="rt-install" type="button" hx-post="/ui/runtimes/install" hx-vals='{"language":"{{.Language}}"}' hx-swap="none">reintentar</button>
+{{else if .Installable}}
+<button class="rt-install" type="button" hx-post="/ui/runtimes/install" hx-vals='{"language":"{{.Language}}"}' hx-swap="none">instalar</button>
+{{end}}
+</span>
+{{end}}
+</div>
+{{end}}

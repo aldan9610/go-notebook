@@ -1,0 +1,132 @@
+{{/*
+  File explorer panel: lists a directory of the server filesystem.
+  All controls submit the current directory (#files-dir) plus the view
+  options (#files-opt) so navigating keeps them.
+*/}}
+{{define "filesPanel"}}
+<div id="files-panel" class="files-panel" data-dir="{{.Dir}}"{{if .OOB}} hx-swap-oob="true"{{end}}>
+<form class="files-form" id="files-form" hx-get="/ui/files" hx-target="#files-panel" hx-swap="innerHTML">
+<input class="input input-sm input-bordered font-mono files-dir" id="files-dir" type="text" name="dir" value="{{.Dir}}" placeholder="Ruta del directorio" aria-label="Ruta del directorio" spellcheck="false">
+<button class="btn btn-sm btn-primary files-go" type="submit" title="Ir al directorio">Ir</button>
+</form>
+<div class="files-quick">
+<a class="btn btn-xs" hx-get="/ui/files?dir=%2F" hx-include="#files-opt" hx-target="#files-panel" hx-swap="innerHTML" title="Raíz del sistema de archivos">/</a>
+<a class="btn btn-xs" hx-get="/ui/files?dir={{.Home | urlquery}}" hx-include="#files-opt" hx-target="#files-panel" hx-swap="innerHTML" title="Carpeta personal">Home</a>
+<a class="btn btn-xs" hx-get="/ui/files?dir={{.Cwd | urlquery}}" hx-include="#files-opt" hx-target="#files-panel" hx-swap="innerHTML" title="Carpeta donde corre el servidor">Proyecto</a>
+<span class="flex-1"></span>
+<span id="files-opt" class="files-opt">
+<label title="Mostrar archivos ocultos"><input type="checkbox" name="hidden" value="true"{{if .Hidden}} checked{{end}} hx-get="/ui/files" hx-trigger="change" hx-include="#files-dir, #files-opt" hx-target="#files-panel" hx-swap="innerHTML"> ocultos</label>
+<select class="select select-ghost select-xs" name="sort" aria-label="Ordenar por" hx-get="/ui/files" hx-trigger="change" hx-include="#files-dir, #files-opt" hx-target="#files-panel" hx-swap="innerHTML">
+<option value="name"{{if eq .Sort "name"}} selected{{end}}>nombre</option>
+<option value="time"{{if eq .Sort "time"}} selected{{end}}>fecha</option>
+<option value="size"{{if eq .Sort "size"}} selected{{end}}>tamaño</option>
+</select>
+</span>
+</div>
+<div class="files-crumbs">
+{{range $i, $c := .Crumbs}}{{if $i}}<span class="sep">/</span>{{end}}<a hx-get="/ui/files?dir={{$c.Path | urlquery}}" hx-include="#files-opt" hx-target="#files-panel" hx-swap="innerHTML">{{$c.Name}}</a>{{end}}
+</div>
+<div class="files-actions">
+<button class="btn btn-xs" type="button" hx-get="/ui/files/new?dir={{.Dir | urlquery}}&amp;kind=dir" hx-target="#modal-box" hx-swap="innerHTML">Nueva carpeta</button>
+<button class="btn btn-xs" type="button" hx-get="/ui/files/new?dir={{.Dir | urlquery}}&amp;kind=file" hx-target="#modal-box" hx-swap="innerHTML">Nuevo archivo</button>
+<label class="btn btn-xs files-upload" title="Subir un archivo a esta carpeta">
+<input type="file" name="file" hx-post="/ui/files/upload?dir={{.Dir | urlquery}}" hx-encoding="multipart/form-data" hx-include="#files-opt" hx-swap="none" data-close-modal>
+Subir archivo
+</label>
+</div>
+{{if .Error}}
+<div class="alert alert-warning alert-sm files-error"><span>{{.Error}}</span></div>
+{{end}}
+<div class="files-table-wrap">
+<table class="table table-xs files-table">
+<thead><tr><th>Nombre</th><th class="w-size">Tamaño</th><th class="w-time hidden md:table-cell">Modificado</th><th class="w-act"></th></tr></thead>
+<tbody>
+{{if .Listing}}
+{{if .Listing.Parent}}<tr class="row-link" hx-get="/ui/files?dir={{.Listing.Parent | urlquery}}" hx-include="#files-opt" hx-target="#files-panel" hx-swap="innerHTML"><td class="entry-name" colspan="4">…</td></tr>{{end}}
+{{range .Listing.Entries}}
+<tr class="file-row" data-path="{{.Path}}">
+<td class="entry-name">
+<a class="file-link{{if .IsDir}} dir{{end}}{{if .Hidden}} hidden{{end}}"{{if .IsDir}} hx-get="/ui/files?dir={{.Path | urlquery}}"{{else}} hx-get="/ui/files/view?path={{.Path | urlquery}}"{{end}} hx-include="#files-opt" hx-target="{{if .IsDir}}#files-panel{{else}}#modal-box{{end}}" hx-swap="innerHTML" title="{{.Path}}">
+<span class="ficon">{{if .IsDir}}📁{{else if .Symlink}}↪{{else}}📄{{end}}</span><span class="fname">{{.Name}}{{if .IsDir}}/{{end}}</span>
+</a>
+</td>
+<td class="size">{{if .IsDir}}—{{else}}{{humanSize .Size}}{{end}}</td>
+<td class="mtime hidden md:table-cell">{{fmtTime .ModTime}}</td>
+<td class="row-act">
+<a class="cell-btn" href="/api/files/download?path={{.Path | urlquery}}" title="Descargar" download>⤓</a>
+<button class="cell-btn" type="button" title="Renombrar o mover" hx-get="/ui/files/rename?path={{.Path | urlquery}}" hx-target="#modal-box" hx-swap="innerHTML">✎</button>
+<button class="cell-btn danger" type="button" title="Eliminar" hx-delete="/ui/files?path={{.Path | urlquery}}" hx-confirm="¿Eliminar «{{.Name}}» del servidor?" hx-swap="none">🗑</button>
+</td>
+</tr>
+{{end}}
+{{if not .Listing.Entries}}<tr><td class="empty" colspan="4">La carpeta está vacía{{if not .Hidden}} (o solo tiene archivos ocultos){{end}}.</td></tr>{{end}}
+{{end}}
+</tbody>
+</table>
+</div>
+<div class="files-scope">
+{{if .Jailed}}Explorador limitado a <code>{{.Root}}</code>{{else}}Explorando <strong>todo el sistema de archivos</strong> del servidor{{end}}
+{{if .Listing}}{{if .Listing.Writable}} · carpeta escribible{{else}} · solo lectura{{end}}{{end}}
+</div>
+</div>
+{{end}}
+
+{{define "fileView"}}
+<div class="modal-body">
+<h3 class="modal-title"><span class="ficon">📄</span>{{.Content.Name}}</h3>
+<div class="modal-meta">{{humanSize .Content.Size}} · {{fmtTime .Content.ModTime}}{{if .Content.IsText}} · texto{{else if .Content.IsImage}} · imagen{{else}} · binario{{end}}{{if .Content.Truncated}} · vista previa truncada{{end}}</div>
+{{if .Content.IsImage}}
+<div class="file-image"><img src="/api/files/raw?path={{.Content.Path | urlquery}}" alt="{{.Content.Name}}" loading="lazy"></div>
+{{else if .Content.IsText}}
+<pre class="file-preview">{{.Content.Text}}</pre>
+{{else}}
+<div class="alert alert-info alert-sm">Vista previa no disponible{{if .Content.MIME}} (tipo {{.Content.MIME}}){{end}}. Puedes descargarlo.</div>
+{{end}}
+</div>
+<div class="modal-actions">
+{{if .Content.Editable}}{{if not .Content.Truncated}}
+<button class="btn btn-sm" type="button" data-toggle-editor>Editar</button>
+{{end}}{{end}}
+<a class="btn btn-sm" href="/api/files/download?path={{.Content.Path | urlquery}}" download>Descargar</a>
+<button class="btn btn-sm" type="button" hx-get="/ui/files/rename?path={{.Content.Path | urlquery}}" hx-target="#modal-box" hx-swap="innerHTML">Renombrar</button>
+<button class="btn btn-sm btn-error btn-outline" type="button" hx-delete="/ui/files?path={{.Content.Path | urlquery}}" hx-confirm="¿Eliminar «{{.Content.Name}}» del servidor?" hx-swap="none">Eliminar</button>
+<button class="btn btn-sm btn-ghost" type="button" data-close-modal>Cerrar</button>
+</div>
+{{if .Content.Editable}}{{if not .Content.Truncated}}
+<form class="file-editor hidden" hx-post="/ui/files/save" hx-swap="none">
+<input type="hidden" name="path" value="{{.Content.Path}}">
+<textarea name="content" class="file-editor-area" spellcheck="false" aria-label="Contenido del archivo">{{.Content.Text}}</textarea>
+<div class="modal-actions">
+<button class="btn btn-sm btn-primary" type="submit">Guardar</button>
+<button class="btn btn-sm" type="button" data-toggle-editor>Cancelar</button>
+</div>
+</form>
+{{end}}{{end}}
+{{end}}
+
+{{define "fileNew"}}
+<form class="modal-body" hx-post="{{if eq .Kind "dir"}}/ui/files/mkdir{{else}}/ui/files/new{{end}}" hx-swap="none" data-close-modal>
+<h3 class="modal-title">{{if eq .Kind "dir"}}Nueva carpeta{{else}}Nuevo archivo{{end}}</h3>
+<div class="modal-meta">En {{.Dir}}</div>
+<input type="hidden" name="dir" value="{{.Dir}}">
+<input class="input input-sm input-bordered mt-2" type="text" name="name" placeholder="{{if eq .Kind "dir"}}Nombre de la carpeta{{else}}Nombre del archivo{{end}}" autofocus required>
+<div class="modal-actions">
+<button class="btn btn-sm btn-primary" type="submit">Crear</button>
+<button class="btn btn-sm btn-ghost" type="button" data-close-modal>Cancelar</button>
+</div>
+</form>
+{{end}}
+
+{{define "fileRename"}}
+<form class="modal-body" hx-post="/ui/files/rename" hx-swap="none" data-close-modal>
+<h3 class="modal-title">Renombrar o mover</h3>
+<div class="modal-meta font-mono">{{.Path}}</div>
+<input type="hidden" name="from" value="{{.Path}}">
+<input class="input input-sm input-bordered mt-2 font-mono" type="text" name="name" value="{{.Name}}" aria-label="Nombre nuevo" autofocus required>
+<p class="hint">Para moverlo, escribe una ruta absoluta (por ejemplo <code>/tmp/nuevo-nombre</code>).</p>
+<div class="modal-actions">
+<button class="btn btn-sm btn-primary" type="submit">Renombrar</button>
+<button class="btn btn-sm btn-ghost" type="button" data-close-modal>Cancelar</button>
+</div>
+</form>
+{{end}}

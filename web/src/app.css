@@ -1,0 +1,585 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Brand accent for the light theme (indigo) on top of DaisyUI "light". */
+[data-theme="light"] {
+  --p: 54.6% 0.245 262.881;
+  --pc: 98% 0.016 260.8;
+  --s: 54.6% 0.245 262.881;
+  --sc: 98% 0.016 260.8;
+  --a: 70% 0.16 55;
+  --ac: 98% 0.016 95;
+  --rounded-btn: 0.5rem;
+}
+
+@layer base {
+  html,
+  body {
+    height: 100%;
+  }
+  body {
+    @apply bg-base-200 text-base-content antialiased;
+    font-size: 14px;
+  }
+  [x-cloak] {
+    display: none !important;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    @apply bg-base-300;
+    border-radius: 8px;
+  }
+  .prose :first-child {
+    margin-top: 0;
+  }
+}
+
+@layer components {
+  /* ---- shell ---- */
+  .app {
+    @apply flex min-h-screen flex-col;
+  }
+  .topbar {
+    @apply sticky top-0 z-30 flex flex-wrap items-center gap-x-3 gap-y-1 bg-base-100 px-3 py-1.5 shadow-sm;
+  }
+  .topbar-group {
+    @apply flex items-center gap-1;
+  }
+  .topbar-group:first-child {
+    @apply flex-1 min-w-0;
+  }
+  .brand {
+    @apply whitespace-nowrap text-base font-semibold tracking-tight text-base-content;
+  }
+  .brand span {
+    @apply text-primary;
+  }
+  .nb-title {
+    @apply flex min-w-0 items-center rounded-lg bg-base-200;
+  }
+  .nb-name {
+    @apply w-full min-w-0 bg-transparent px-2 py-1 text-sm font-medium outline-none;
+  }
+  .nb-name:focus {
+    @apply ring-2 ring-primary/40;
+  }
+  .toolbar {
+    @apply flex flex-wrap items-center gap-1;
+  }
+
+  .app-body {
+    @apply flex flex-1 min-h-0;
+  }
+  /* On desktop the panel sticks below the header while the cells scroll;
+     --topbar-h is kept in sync with the real header height by app.js. */
+  .sidebar {
+    @apply fixed inset-y-0 left-0 z-40 flex w-80 max-w-[90vw] -translate-x-full flex-col bg-base-100 shadow-xl transition-transform duration-200 lg:sticky lg:top-[var(--topbar-h,2.75rem)] lg:bottom-auto lg:z-auto lg:h-[calc(100vh_-_var(--topbar-h,2.75rem))] lg:w-[21rem] lg:translate-x-0 lg:self-start lg:shadow-none lg:border-r lg:border-base-300;
+  }
+  .sidebar.open {
+    @apply translate-x-0;
+  }
+  .sidebar-backdrop {
+    @apply fixed inset-0 z-30 bg-black/30 lg:hidden;
+  }
+  .sidebar-tabs {
+    @apply flex items-center gap-1 border-b border-base-300 px-2 py-1.5;
+  }
+  .sidebar-tabs button {
+    @apply btn btn-xs btn-ghost;
+  }
+  .sidebar-tabs button.active {
+    @apply btn-primary btn-outline;
+  }
+  .sidebar-close {
+    @apply btn btn-xs btn-ghost btn-square;
+  }
+  .sidebar-content {
+    @apply relative flex-1 overflow-hidden;
+  }
+  .panel-scroll {
+    @apply absolute inset-0 overflow-y-auto p-3;
+  }
+  .server-card {
+    @apply mb-3 rounded-lg border border-base-300 bg-base-200/60 p-3 text-xs;
+  }
+  .server-name {
+    @apply flex items-center gap-2 text-sm;
+  }
+  .server-meta {
+    @apply mt-1 text-xs opacity-80;
+  }
+
+  .notebook {
+    @apply mx-auto w-full max-w-5xl flex-1 px-3 py-4 sm:px-6;
+  }
+  .cells {
+    @apply flex flex-col gap-3;
+  }
+
+  /* ---- cells ---- */
+  .cell {
+    @apply relative flex rounded-lg border border-base-300 bg-base-100 shadow-cell transition-shadow;
+  }
+  .cell:hover {
+    @apply border-base-content/20;
+  }
+  .cell.running {
+    @apply shadow-cellActive;
+  }
+  .cell.selected {
+    @apply border-primary/60;
+  }
+  .cell-gutter {
+    @apply flex w-12 shrink-0 flex-col items-center gap-1 rounded-l-lg bg-base-200 py-1.5 text-base-content/70 select-none;
+  }
+  .run-btn {
+    @apply btn btn-xs btn-square btn-ghost text-primary;
+  }
+  .run-btn.stop {
+    @apply text-error;
+  }
+  .run-btn:hover {
+    @apply bg-primary/10;
+  }
+  .exec-count {
+    @apply font-mono text-[11px] leading-none text-base-content/50;
+  }
+  .exec-count.empty {
+    @apply opacity-60;
+  }
+  .cell-main {
+    @apply flex min-w-0 flex-1 flex-col;
+  }
+  .cell-tools {
+    @apply flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1 opacity-60 transition-opacity;
+  }
+  .cell:hover .cell-tools,
+  .cell-tools:focus-within {
+    @apply opacity-100;
+  }
+  .tmux-toggle {
+    @apply flex cursor-pointer items-center gap-1 text-xs;
+  }
+  .tmux-toggle.disabled {
+    @apply cursor-not-allowed opacity-40;
+  }
+  .cell-menu {
+    @apply ml-auto flex items-center gap-0.5;
+  }
+  .cell-btn {
+    @apply btn btn-xs btn-square btn-ghost text-base-content/60;
+  }
+  .cell-btn.danger:hover {
+    @apply text-error bg-error/10;
+  }
+  .cell-editor .CodeMirror {
+    @apply h-auto font-mono text-[13px] leading-6;
+    background: transparent;
+  }
+  .cell-editor .CodeMirror-lines {
+    @apply py-1.5;
+  }
+  .cell-editor .CodeMirror pre.CodeMirror-line,
+  .cell-editor .CodeMirror pre.CodeMirror-line-like {
+    @apply px-3;
+  }
+  .cell-editor .CodeMirror-cursor {
+    border-left: 2px solid var(--fallback-p, #4f46e5);
+  }
+  .cell-editor .CodeMirror-gutters {
+    @apply bg-transparent;
+  }
+  .cell-editor .CodeMirror-selected {
+    background: rgba(79, 70, 229, 0.14);
+  }
+  .cell-editor textarea.cell-source {
+    @apply block w-full font-mono text-[13px] leading-6;
+  }
+  .cell-output {
+    @apply border-t border-base-200 bg-base-100;
+  }
+  .cell-output.live {
+    @apply bg-base-200/40;
+  }
+  .cell-output .output-text {
+    @apply m-0 max-h-96 overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-[12.5px] leading-5 text-base-content;
+  }
+  .cell-output .output-hint {
+    @apply italic opacity-40;
+  }
+  .cell-output.missing {
+    @apply px-3 py-2;
+  }
+  .runtime-missing {
+    @apply flex flex-wrap items-center gap-2 text-xs;
+  }
+  .cell-foot {
+    @apply flex min-h-[1.25rem] flex-wrap items-center gap-x-2 px-3 py-0.5 text-[11px] text-base-content/60 empty:hidden;
+  }
+  .cell-foot .status.done {
+    @apply text-success;
+  }
+  .cell-foot .status.error {
+    @apply text-error;
+  }
+  .cell-foot .status.stopped {
+    @apply text-warning;
+  }
+  .cell-foot .status.running {
+    @apply text-primary;
+  }
+  .cell-foot .meta.warn {
+    @apply text-warning;
+  }
+  .md-view {
+    @apply px-4 py-2 text-[14px] leading-6;
+  }
+  .md-view:empty::before {
+    content: "Celda de texto vacía";
+    @apply italic opacity-40;
+  }
+  .text-cell.editing .md-view {
+    @apply hidden;
+  }
+  .text-cell:not(.editing) .cell-editor {
+    @apply hidden;
+  }
+  .text-cell .cell-tools {
+    @apply mb-0;
+  }
+
+  .add-cell {
+    @apply mt-3 flex justify-center gap-2;
+  }
+
+  /* ---- runtime chips ---- */
+  .rt-chips {
+    @apply hidden items-center gap-1 xl:flex;
+  }
+  .rt-chip {
+    @apply flex items-center gap-1 rounded-full border border-base-300 bg-base-200/60 px-2 py-0.5 text-[11px];
+  }
+  .rt-chip .dot {
+    @apply inline-block h-2 w-2 rounded-full bg-base-content/30;
+  }
+  .rt-chip.ok .dot {
+    @apply bg-success;
+  }
+  .rt-chip.busy .dot {
+    @apply bg-warning;
+  }
+  .rt-chip.err .dot {
+    @apply bg-error;
+  }
+  .rt-install {
+    @apply text-primary underline-offset-2 hover:underline;
+  }
+  .rt-progress {
+    @apply relative h-1 w-10 overflow-hidden rounded bg-base-300;
+  }
+  .rt-progress span {
+    @apply absolute inset-y-0 left-0 bg-primary;
+  }
+  .rt-progress.indeterminate span {
+    @apply w-1/3 animate-pulse;
+  }
+
+  /* ---- terminal drawer ---- */
+  .term-drawer {
+    @apply fixed inset-x-0 bottom-7 z-20 flex h-[45vh] flex-col border-t border-base-300 bg-base-100 shadow-2xl;
+  }
+  .term-tabs {
+    @apply flex items-center gap-1 border-b border-base-300 px-2 py-1;
+  }
+  .term-tab {
+    @apply btn btn-xs btn-ghost gap-1;
+  }
+  .term-tab.active {
+    @apply btn-active bg-base-200;
+  }
+  .term-tab.new {
+    @apply btn-square;
+  }
+  .term-x {
+    @apply ml-1 text-[10px] opacity-50 hover:opacity-100;
+  }
+  .term-hosts {
+    @apply relative flex-1 min-h-0 bg-black p-1;
+  }
+  .term-host {
+    @apply absolute inset-1 hidden;
+  }
+  .term-host.active {
+    @apply block;
+  }
+  .term-host .xterm {
+    @apply h-full;
+  }
+
+  /* ---- status bar ---- */
+  .statusbar {
+    @apply fixed inset-x-0 bottom-0 z-20 flex h-7 items-center gap-2 border-t border-base-300 bg-base-100 px-3 text-[11px] text-base-content/60;
+  }
+  .nb-stats {
+    @apply inline-flex items-center gap-2;
+  }
+  .nb-stats .running {
+    @apply text-primary;
+  }
+  .server-line {
+    @apply truncate;
+  }
+  .app {
+    @apply pb-7;
+  }
+
+  /* ---- files ---- */
+  .files-form {
+    @apply flex gap-1;
+  }
+  .files-dir {
+    @apply min-w-0 flex-1;
+  }
+  .files-quick {
+    @apply mt-2 flex flex-wrap items-center gap-1;
+  }
+  .files-opt {
+    @apply inline-flex items-center gap-1 text-xs;
+  }
+  .files-crumbs {
+    @apply mt-2 flex flex-wrap items-center gap-0.5 rounded bg-base-200 px-2 py-1 font-mono text-[11px];
+  }
+  .files-crumbs a {
+    @apply text-primary hover:underline;
+  }
+  .files-crumbs .sep {
+    @apply opacity-40;
+  }
+  .files-actions {
+    @apply mt-2 flex flex-wrap items-center gap-1;
+  }
+  .files-upload input[type="file"] {
+    display: none;
+  }
+  .files-error {
+    @apply mt-2;
+  }
+  .files-table-wrap {
+    @apply mt-2 overflow-x-auto rounded border border-base-300;
+  }
+  .files-table th {
+    @apply sticky top-0 bg-base-200 text-[11px] font-medium uppercase tracking-wide text-base-content/60;
+  }
+  .files-table td {
+    @apply whitespace-nowrap;
+  }
+  .files-table .entry-name {
+    @apply max-w-[14rem] truncate;
+  }
+  .files-table .size {
+    @apply w-20 text-right tabular-nums;
+  }
+  .files-table .mtime {
+    @apply w-32 text-xs;
+  }
+  .files-table .row-act {
+    @apply w-24 text-right;
+  }
+  .file-link {
+    @apply flex items-center gap-1.5 hover:text-primary hover:underline;
+  }
+  .file-link.dir .fname {
+    @apply font-medium text-primary;
+  }
+  .file-link.hidden .fname {
+    @apply opacity-60;
+  }
+  .row-link {
+    @apply cursor-pointer hover:bg-base-200;
+  }
+  .files-table .empty {
+    @apply py-4 text-center italic opacity-60;
+  }
+  .files-scope {
+    @apply mt-2 text-[11px] text-base-content/60;
+  }
+
+  /* ---- modal ---- */
+  .modal {
+    @apply fixed inset-0 z-50 flex items-center justify-center p-3;
+  }
+  .modal-backdrop {
+    @apply absolute inset-0 bg-black/40;
+  }
+  .modal-box {
+    @apply relative z-10 flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl bg-base-100 shadow-2xl;
+  }
+  .modal-small {
+    @apply max-w-sm p-4;
+  }
+  .modal-title {
+    @apply text-base font-semibold;
+  }
+  .modal-meta {
+    @apply mt-0.5 text-xs text-base-content/60;
+  }
+  .modal-body {
+    @apply overflow-auto p-4;
+  }
+  .modal-actions {
+    @apply flex flex-wrap items-center gap-2 border-t border-base-200 p-3;
+  }
+  .file-image img {
+    @apply mt-3 max-h-[60vh] max-w-full rounded border border-base-300;
+  }
+  .file-preview {
+    @apply mt-3 max-h-[55vh] overflow-auto rounded border border-base-200 bg-base-200/40 p-3 font-mono text-[12px] leading-5 whitespace-pre-wrap break-words;
+  }
+  .file-editor-area {
+    @apply mt-3 h-96 w-full rounded border border-base-300 bg-base-200/40 p-3 font-mono text-[12px] leading-5;
+  }
+  .file-editor .modal-actions {
+    @apply border-t-0 px-0;
+  }
+  .stack {
+    @apply flex flex-col gap-2;
+  }
+  .hint {
+    @apply text-xs text-base-content/60;
+  }
+
+  /* ---- zrok ---- */
+  .panel-title {
+    @apply mb-1 text-sm font-semibold;
+  }
+  .share-list {
+    @apply mt-3 flex flex-col gap-2;
+  }
+  .share {
+    @apply flex flex-col gap-1 rounded-lg border border-base-300 bg-base-200/50 p-2 text-xs;
+  }
+  .share-head {
+    @apply flex items-center gap-1;
+  }
+  .share-url {
+    @apply break-all font-mono text-primary hover:underline;
+  }
+
+  /* ---- toasts ---- */
+  .toasts {
+    @apply pointer-events-none fixed bottom-10 right-3 z-[60] flex flex-col items-end gap-2;
+  }
+  .toast-item {
+    @apply rounded-lg bg-base-100 px-3 py-2 text-sm shadow-lg border border-base-300;
+  }
+  .toast-item.error {
+    @apply border-error/40 text-error;
+  }
+}
+
+/* ---- ANSI colors of the cell output ---- */
+.sgr-b {
+  font-weight: 700;
+}
+.sgr-d {
+  opacity: 0.6;
+}
+.sgr-i {
+  font-style: italic;
+}
+.sgr-u {
+  text-decoration: underline;
+}
+.sgr-s {
+  text-decoration: line-through;
+}
+.sgr-fg0,
+.sgr-fg8 {
+  color: #0c0c0c;
+}
+.sgr-fg1,
+.sgr-fg9 {
+  color: #c23621;
+}
+.sgr-fg2,
+.sgr-fg10 {
+  color: #25bc24;
+}
+.sgr-fg3,
+.sgr-fg11 {
+  color: #adad27;
+}
+.sgr-fg4,
+.sgr-fg12 {
+  color: #492ee1;
+}
+.sgr-fg5,
+.sgr-fg13 {
+  color: #d338d3;
+}
+.sgr-fg6,
+.sgr-fg14 {
+  color: #33bbc8;
+}
+.sgr-fg7,
+.sgr-fg15 {
+  color: #e0e0e0;
+}
+.sgr-bg0,
+.sgr-bg8 {
+  background-color: #0c0c0c;
+}
+.sgr-bg1,
+.sgr-bg9 {
+  background-color: #c23621;
+}
+.sgr-bg2,
+.sgr-bg10 {
+  background-color: #25bc24;
+}
+.sgr-bg3,
+.sgr-bg11 {
+  background-color: #adad27;
+}
+.sgr-bg4,
+.sgr-bg12 {
+  background-color: #492ee1;
+}
+.sgr-bg5,
+.sgr-bg13 {
+  background-color: #d338d3;
+}
+.sgr-bg6,
+.sgr-bg14 {
+  background-color: #33bbc8;
+}
+.sgr-bg7,
+.sgr-bg15 {
+  background-color: #e0e0e0;
+}
+.sgr-r {
+  filter: invert(1);
+}
+[data-theme="dark"] .sgr-fg7,
+[data-theme="dark"] .sgr-fg15 {
+  color: #f3f4f6;
+}
+[data-theme="dark"] .sgr-fg0,
+[data-theme="dark"] .sgr-fg8 {
+  color: #111827;
+}
+
+/* CodeMirror 5 needs explicit theme variables for the gutter. */
+.CodeMirror {
+  color: inherit;
+}
+.CodeMirror-gutters {
+  border-right: none;
+}
+.CodeMirror-linenumber {
+  color: rgba(120, 120, 120, 0.5);
+}

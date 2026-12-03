@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="es" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Notebook.Name}} · go-notebook</title>
+<link rel="stylesheet" href="/static/vendor/codemirror.min.css?v={{.Version}}">
+<link rel="stylesheet" href="/static/vendor/xterm.min.css?v={{.Version}}">
+<link rel="stylesheet" href="/static/css/app.css?v={{.Version}}">
+<script>
+try { var t = localStorage.getItem('nb-theme'); if (t === 'dark' || t === 'light') document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+</script>
+<script src="/static/vendor/htmx.min.js?v={{.Version}}"></script>
+<script src="/static/vendor/codemirror.min.js?v={{.Version}}"></script>
+<script src="/static/vendor/codemirror-shell.min.js?v={{.Version}}"></script>
+<script src="/static/vendor/codemirror-python.min.js?v={{.Version}}"></script>
+<script src="/static/vendor/codemirror-javascript.min.js?v={{.Version}}"></script>
+<script src="/static/vendor/codemirror-markdown.min.js?v={{.Version}}"></script>
+<script src="/static/vendor/marked.min.js?v={{.Version}}"></script>
+<script src="/static/vendor/purify.min.js?v={{.Version}}"></script>
+<script src="/static/vendor/xterm.min.js?v={{.Version}}"></script>
+<script src="/static/vendor/xterm-addon-fit.min.js?v={{.Version}}"></script>
+</head>
+<body>
+<div class="app" x-data x-cloak>
+
+<header class="topbar">
+<div class="topbar-group">
+<button class="btn btn-ghost btn-sm btn-square lg:hidden" type="button" @click="$store.ui.sidebar = !$store.ui.sidebar" aria-label="Mostrar panel lateral">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+</button>
+<a class="brand" href="/" title="Abrir el último cuaderno">go<span>notebook</span></a>
+<div class="nb-title">
+<input id="nb-name" class="nb-name" name="name" value="{{.Notebook.Name}}" hx-put="/ui/notebooks/{{.Notebook.ID}}" hx-trigger="blur, keyup[key=='Enter']" hx-swap="none" spellcheck="false" aria-label="Nombre del cuaderno">
+<details class="dropdown dropdown-end">
+<summary class="btn btn-ghost btn-xs btn-square" aria-label="Cuadernos">▾</summary>
+<ul class="dropdown-content menu bg-base-200 rounded-box z-50 w-72 p-2 shadow-lg">
+{{range .Notebooks}}<li><a href="/n/{{.ID}}"{{if .Current}} class="active"{{end}}>{{.Name}}<span class="ml-auto text-xs opacity-60">{{.Cells}}</span></a></li>{{end}}
+<li class="menu-title">Acciones</li>
+<li><button type="button" @click="$store.ui.newNotebook = true; document.getElementById('nb-new-name').focus()">Nuevo cuaderno</button></li>
+<li><button type="button" hx-delete="/ui/notebooks/{{.Notebook.ID}}" hx-confirm="¿Eliminar el cuaderno «{{.Notebook.Name}}» y todas sus celdas?" hx-swap="none">Eliminar este cuaderno</button></li>
+</ul>
+</details>
+</div>
+</div>
+
+{{template "toolbar" .}}
+
+<div class="topbar-group">
+{{template "runtimeChips" .Chips}}
+<button class="btn btn-ghost btn-sm hidden md:inline-flex" type="button" @click="$store.ui.term.open ? $store.ui.term.hide() : $store.ui.term.toggle()" title="Terminal interactiva del servidor (Ctrl+`)">Terminal</button>
+<button class="btn btn-ghost btn-sm" type="button" :class="{'btn-active': $store.ui.panel === 'zrok'}" @click="$store.ui.panel = 'zrok'; $store.ui.sidebar = true" title="Compartir con zrok">Compartir</button>
+<label class="swap swap-rotate btn btn-ghost btn-sm btn-square" title="Cambiar tema claro/oscuro">
+<input type="checkbox" id="theme-toggle" aria-label="Tema oscuro">
+<svg class="swap-off" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zm0-15a1 1 0 0 1 1 1v2a1 1 0 1 1-2 0V3a1 1 0 0 1 1-1zm0 18a1 1 0 0 1 1 1v2a1 1 0 1 1-2 0v-2a1 1 0 0 1 1-1zM4.2 4.2a1 1 0 0 1 1.4 0L7 5.6A1 1 0 0 1 5.6 7L4.2 5.6a1 1 0 0 1 0-1.4zM17 17a1 1 0 0 1 1.4 0l1.4 1.4a1 1 0 0 1-1.4 1.4L17 18.4A1 1 0 0 1 17 17zM2 11h2a1 1 0 1 1 0 2H2a1 1 0 1 1 0-2zm18 0h2a1 1 0 1 1 0 2h-2a1 1 0 1 1 0-2zM4.2 19.8a1 1 0 0 1 0-1.4L5.6 17A1 1 0 0 1 7 18.4l-1.4 1.4a1 1 0 0 1-1.4 0zM17 7a1 1 0 0 1 0-1.4l1.4-1.4a1 1 0 1 1 1.4 1.4L18.4 7A1 1 0 0 1 17 7z"/></svg>
+<svg class="swap-on" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M21.6 13.2A9 9 0 0 1 10.8 2.4a1 1 0 0 1 1.2-1.2 9 9 0 1 0 11.6 11.6 1 1 0 0 0-1.2.4z"/></svg>
+</label>
+</div>
+</header>
+
+<div class="app-body">
+<div class="sidebar-backdrop lg:hidden" x-show="$store.ui.sidebar" x-transition.opacity @click="$store.ui.sidebar = false"></div>
+<aside class="sidebar" :class="{open: $store.ui.sidebar}">
+<div class="sidebar-tabs">
+<button type="button" :class="{active: $store.ui.panel === 'files'}" @click="$store.ui.panel = 'files'">Archivos</button>
+<button type="button" :class="{active: $store.ui.panel === 'zrok'}" @click="$store.ui.panel = 'zrok'">Compartir</button>
+<span class="flex-1"></span>
+<button class="sidebar-close lg:hidden" type="button" @click="$store.ui.sidebar = false" aria-label="Cerrar panel">✕</button>
+</div>
+<div class="sidebar-content">
+<div x-show="$store.ui.panel === 'files'" class="panel-scroll">
+<div class="server-card">
+<div class="server-name"><span class="server-icon">🖥</span><strong>{{.System.Hostname}}</strong></div>
+<div class="server-meta">{{.System.OS}} · {{.System.Arch}} · {{.System.CPUs}} CPU{{if ne .System.CPUs 1}}s{{end}}</div>
+<div class="server-meta">Usuario <code>{{.System.User}}</code>{{if .System.Disk}} · {{humanSizeU .System.Disk.Free}} libres de {{humanSizeU .System.Disk.Total}}{{end}}</div>
+</div>
+{{template "filesPanel" .Files}}
+</div>
+<div x-show="$store.ui.panel === 'zrok'" class="panel-scroll">
+{{template "zrokPanel" .Zrok}}
+</div>
+</div>
+</aside>
+
+<main class="notebook" id="notebook">
+<div class="cells" id="cells" data-nb="{{.Notebook.ID}}">
+{{range .Cells}}{{template "cell" .}}{{end}}
+<div id="cells-end"></div>
+</div>
+<div id="cell-order" class="hidden" data-nb="{{.Notebook.ID}}" data-order="{{range $i, $c := .Cells}}{{if $i}},{{end}}{{$c.ID}}{{end}}"></div>
+<div class="add-cell">
+<button class="btn btn-sm btn-ghost" type="button" hx-post="/ui/notebooks/{{.Notebook.ID}}/cells" hx-vals='{"kind":"code","language":"bash"}' hx-swap="none" title="Añadir celda de código">+ Código</button>
+<button class="btn btn-sm btn-ghost" type="button" hx-post="/ui/notebooks/{{.Notebook.ID}}/cells" hx-vals='{"kind":"text"}' hx-swap="none" title="Añadir celda de texto">+ Texto</button>
+</div>
+</main>
+</div>
+
+<section class="term-drawer" x-show="$store.ui.term.open" x-transition.opacity.duration.150ms>
+<div class="term-tabs">
+<template x-for="t in $store.ui.term.tabs" :key="t.id">
+<button class="term-tab" type="button" :class="{active: t.id === $store.ui.term.active}" @click="$store.ui.term.activate(t.id)">
+<span x-text="t.title"></span><span class="term-x" title="Cerrar terminal" @click.stop="$store.ui.term.close(t.id)">✕</span>
+</button>
+</template>
+<button class="term-tab new" type="button" @click="$store.ui.term.create()" title="Nueva terminal">+</button>
+<span class="flex-1"></span>
+<button class="term-tab" type="button" @click="$store.ui.term.hide()" title="Ocultar terminal (Ctrl+`)">▾</button>
+</div>
+<div class="term-hosts" id="term-hosts"></div>
+</section>
+
+<footer class="statusbar">
+{{template "nbStats" .Stats}}
+<span class="flex-1"></span>
+<span class="server-line" title="Servidor donde corre la aplicación">🖥 {{.System.Hostname}} · {{.System.OS}} · {{.System.User}}{{if .System.Disk}} · {{humanSizeU .System.Disk.Free}} libres{{end}}{{if .Tmux}} · tmux disponible{{end}} · v{{.Version}}</span>
+</footer>
+</div>
+
+<div class="modal" :class="{open: $store.ui.modal}" x-show="$store.ui.modal" x-transition.opacity>
+<div class="modal-backdrop" @click="$store.ui.modal = false"></div>
+<div class="modal-box" id="modal-box"></div>
+</div>
+
+<div class="modal" :class="{open: $store.ui.newNotebook}" x-show="$store.ui.newNotebook" x-transition.opacity>
+<div class="modal-backdrop" @click="$store.ui.newNotebook = false"></div>
+<div class="modal-box modal-small">
+<h3 class="modal-title">Nuevo cuaderno</h3>
+<form hx-post="/ui/notebooks" hx-swap="none">
+<input id="nb-new-name" class="input input-bordered input-sm mt-2" type="text" name="name" placeholder="Nombre del cuaderno" required>
+<div class="modal-actions">
+<button class="btn btn-sm btn-primary" type="submit">Crear</button>
+<button class="btn btn-sm btn-ghost" type="button" @click="$store.ui.newNotebook = false">Cancelar</button>
+</div>
+</form>
+</div>
+</div>
+
+<div class="toasts" id="toasts" x-data x-cloak></div>
+{{- /* app.js runs first: it registers the ui store that Alpine reads on start. */}}
+<script src="/static/js/app.js?v={{.Version}}"></script>
+<script src="/static/vendor/alpine.min.js?v={{.Version}}"></script>
+</body>
+</html>
+
+{{define "toolbar"}}
+<div class="toolbar">
+<button class="btn btn-primary btn-sm" type="button" hx-post="/ui/notebooks/{{.Notebook.ID}}/run" hx-vals='{"mode":"parallel"}' hx-swap="none" title="Ejecutar todas las celdas de código a la vez">▶ Ejecutar todo</button>
+<details class="dropdown dropdown-end">
+<summary class="btn btn-sm" title="Más acciones de ejecución">▾</summary>
+<ul class="dropdown-content menu bg-base-200 rounded-box z-40 w-60 p-2 shadow-lg">
+<li><button type="button" hx-post="/ui/notebooks/{{.Notebook.ID}}/run" hx-vals='{"mode":"sequential"}' hx-swap="none" @click="$el.closest('details').open = false">Ejecutar en orden (una a una)</button></li>
+<li><button type="button" hx-post="/ui/notebooks/{{.Notebook.ID}}/stop" hx-swap="none" @click="$el.closest('details').open = false">Detener todo</button></li>
+</ul>
+</details>
+<button class="btn btn-sm hidden sm:inline-flex" type="button" hx-post="/ui/notebooks/{{.Notebook.ID}}/cells" hx-vals='{"kind":"code","language":"bash"}' hx-swap="none" title="Insertar celda de código al final (Ctrl+M A)">+ Código</button>
+<button class="btn btn-sm hidden sm:inline-flex" type="button" hx-post="/ui/notebooks/{{.Notebook.ID}}/cells" hx-vals='{"kind":"text"}' hx-swap="none" title="Insertar celda de texto al final">+ Texto</button>
+</div>
+{{end}}
