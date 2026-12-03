@@ -5,15 +5,16 @@ package runtimes
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"compress/gzip"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/aldan9610/go-notebook/internal/config"
@@ -25,14 +26,117 @@ type Manager struct {
 	cfg config.Config
 	// HTTPClient fetches standalone runtimes.
 	HTTPClient *http.Client
+
+	mu        sync.Mutex
+	busy      map[string]bool
+	progress  map[string]float64
+	errs      map[string]string
+	installFn map[string]func() error
 }
 
 // NewManager builds a runtime manager from configuration.
 func NewManager(cfg config.Config) *Manager {
-	return &Manager{
+	m := &Manager{
 		cfg:        cfg,
 		HTTPClient: &http.Client{Timeout: 10 * time.Minute},
+		busy:       map[string]bool{},
+		progress:   map[string]float64{},
+		errs:       map[string]string{},
 	}
+	m.installFn = map[string]func() error{
+		langPython: m.InstallPython,
+		langBun:    m.InstallBun,
+	}
+	return m
+}
+
+// RuntimeStatus describes a standalone runtime for the UI and the API.
+type RuntimeStatus struct {
+	Language   string  `json:"language"`
+	Ready      bool    `json:"ready"`
+	Installing bool    `json:"installing"`
+	Progress   float64 `json:"progress"` // 0..1 while downloading, -1 when unknown
+	Error      string  `json:"error,omitempty"`
+}
+
+// Status returns the state of the standalone runtimes (python first).
+func (m *Manager) Status() []RuntimeStatus {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]RuntimeStatus, 0, 2)
+	for _, lang := range []string{langPython, langBun} {
+		s := RuntimeStatus{Language: lang, Progress: -1}
+		switch lang {
+		case langPython:
+			s.Ready = m.IsPythonReady()
+		case langBun:
+			s.Ready = m.IsBunReady()
+		}
+		s.Installing = m.busy[lang]
+		if p, ok := m.progress[lang]; ok {
+			s.Progress = p
+		}
+		s.Error = m.errs[lang]
+		out = append(out, s)
+	}
+	return out
+}
+
+// ErrInstallBusy is returned when the runtime is already being installed.
+type ErrInstallBusy struct{ Language string }
+
+func (e ErrInstallBusy) Error() string {
+	return fmt.Sprintf("%s already installing", e.Language)
+}
+
+// StartInstall begins downloading and installing a standalone runtime in
+// the background and returns at once; Status reports the progress. It
+// returns ErrInstallBusy when that runtime is already installing and nil
+// when the runtime is already present.
+func (m *Manager) StartInstall(lang string) error {
+	install, ok := m.installFn[lang]
+	if !ok {
+		return fmt.Errorf("unknown runtime %q", lang)
+	}
+	if m.ready(lang) {
+		return nil
+	}
+	m.mu.Lock()
+	if m.busy[lang] {
+		m.mu.Unlock()
+		return ErrInstallBusy{Language: lang}
+	}
+	m.busy[lang] = true
+	delete(m.errs, lang)
+	m.progress[lang] = -1
+	m.mu.Unlock()
+
+	go func() {
+		err := install()
+		m.mu.Lock()
+		m.busy[lang] = false
+		if err != nil {
+			m.errs[lang] = err.Error()
+		} else {
+			delete(m.errs, lang)
+		}
+		m.mu.Unlock()
+	}()
+	return nil
+}
+
+func (m *Manager) ready(lang string) bool {
+	if lang == langPython {
+		return m.IsPythonReady()
+	}
+	return m.IsBunReady()
+}
+
+// setProgress records the download progress of a runtime.
+func (m *Manager) setProgress(lang string, p float64) {
+	m.mu.Lock()
+	m.progress[lang] = p
+	m.mu.Unlock()
 }
 
 // Command describes how to start a program for a language.
@@ -136,7 +240,7 @@ func (m *Manager) InstallPython() error {
 		return err
 	}
 	tmpArchive := filepath.Join(dest, "python-dl.tar.gz")
-	if err := m.download(url, tmpArchive); err != nil {
+	if err := m.download(langPython, url, tmpArchive); err != nil {
 		return fmt.Errorf("download python: %w", err)
 	}
 	defer os.Remove(tmpArchive)
@@ -157,7 +261,7 @@ func (m *Manager) InstallBun() error {
 		return err
 	}
 	tmpArchive := filepath.Join(dest, "bun-dl.zip")
-	if err := m.download(url, tmpArchive); err != nil {
+	if err := m.download(langBun, url, tmpArchive); err != nil {
 		return fmt.Errorf("download bun: %w", err)
 	}
 	defer os.Remove(tmpArchive)
@@ -179,7 +283,10 @@ func (m *Manager) InstallBun() error {
 	return nil
 }
 
-func (m *Manager) download(url, dest string) error {
+// download fetches url into dest, reporting the progress of the runtime
+// lang while the transfer runs.
+func (m *Manager) download(lang, url, dest string) error {
+	m.setProgress(lang, 0)
 	resp, err := m.HTTPClient.Get(url)
 	if err != nil {
 		return err
@@ -193,8 +300,36 @@ func (m *Manager) download(url, dest string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = io.Copy(f, resp.Body)
-	return err
+	var src io.Reader = resp.Body
+	if resp.ContentLength > 0 {
+		src = &progressReader{r: resp.Body, total: resp.ContentLength, lang: lang, m: m}
+	}
+	_, err = io.Copy(f, src)
+	if err != nil {
+		return err
+	}
+	m.setProgress(lang, 1)
+	return nil
+}
+
+// progressReader reports download progress a few times per second.
+type progressReader struct {
+	r     io.Reader
+	total int64
+	n     int64
+	lang  string
+	m     *Manager
+	last  time.Time
+}
+
+func (p *progressReader) Read(b []byte) (int, error) {
+	n, err := p.r.Read(b)
+	p.n += int64(n)
+	if p.total > 0 && time.Since(p.last) > 250*time.Millisecond {
+		p.last = time.Now()
+		p.m.setProgress(p.lang, float64(p.n)/float64(p.total))
+	}
+	return n, err
 }
 
 // extractTarGzMoveSingleRoot extracts a .tar.gz into dest and, when the
@@ -326,14 +461,55 @@ func writeFileFromTar(target string, tr *tar.Reader, hdr *tar.Header) error {
 	return err
 }
 
-// unzipInto extracts a zip file into dir (replacing nothing).
+// unzipInto extracts a zip file into dir (replacing existing files). It
+// uses the standard library so no external unzip binary is needed.
 func unzipInto(archive, dir string) error {
-	cmd := exec.Command("unzip", "-o", archive, "-d", dir)
-	out, err := cmd.CombinedOutput()
+	r, err := zip.OpenReader(archive)
 	if err != nil {
-		return fmt.Errorf("unzip: %v: %s", err, string(out))
+		return err
+	}
+	defer r.Close()
+	for _, f := range r.File {
+		name := filepath.FromSlash(f.Name)
+		if !filepath.IsLocal(name) {
+			return fmt.Errorf("zip entry %q leaves the destination directory", f.Name)
+		}
+		target := filepath.Join(dir, name)
+		if f.FileInfo().IsDir() {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		werr := writeFileMode(target, rc, f.Mode().Perm())
+		rc.Close()
+		if werr != nil {
+			return werr
+		}
 	}
 	return nil
+}
+
+func writeFileMode(path string, r io.Reader, mode os.FileMode) error {
+	if mode == 0 {
+		mode = 0o644
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(f, r); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // GoArchString exposes the current GOOS/GOARCH (used by tests).

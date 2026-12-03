@@ -1,9 +1,15 @@
 package runtimes
 
 import (
+	"archive/zip"
+	"bytes"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/aldan9610/go-notebook/internal/config"
 	"github.com/stretchr/testify/assert"
@@ -14,11 +20,11 @@ func testCfg(t *testing.T) config.Config {
 	t.Helper()
 	dir := t.TempDir()
 	return config.Config{
-		Port:        7400,
-		DataDir:     dir,
-		PythonRoot:  filepath.Join(dir, "python"),
-		BunRoot:     filepath.Join(dir, "bun"),
-		WorkDir:     filepath.Join(dir, "work"),
+		Port:         7400,
+		DataDir:      dir,
+		PythonRoot:   filepath.Join(dir, "python"),
+		BunRoot:      filepath.Join(dir, "bun"),
+		WorkDir:      filepath.Join(dir, "work"),
 		DefaultShell: "/bin/sh",
 	}
 }
@@ -57,6 +63,17 @@ func TestResolvePythonPresent(t *testing.T) {
 	assert.Equal(t, "-I", c.Argv[1])
 }
 
+func TestResolveBunPresent(t *testing.T) {
+	cfg := testCfg(t)
+	bun := filepath.Join(cfg.BunRoot, "bun")
+	require.NoError(t, os.MkdirAll(cfg.BunRoot, 0o755))
+	require.NoError(t, os.WriteFile(bun, []byte("#!/bin/sh\n"), 0o755))
+	m := NewManager(cfg)
+	c, err := m.Resolve(langBun)
+	require.NoError(t, err)
+	assert.Equal(t, []string{bun, "run", "-"}, c.Argv)
+}
+
 func TestResolveUnknownLanguage(t *testing.T) {
 	m := NewManager(testCfg(t))
 	_, err := m.Resolve("haskell")
@@ -71,4 +88,172 @@ func TestReadyChecks(t *testing.T) {
 
 func TestGoArchString(t *testing.T) {
 	assert.NotEmpty(t, GoArchString())
+}
+
+func statusOf(m *Manager, lang string) RuntimeStatus {
+	for _, s := range m.Status() {
+		if s.Language == lang {
+			return s
+		}
+	}
+	return RuntimeStatus{}
+}
+
+func waitInstall(t *testing.T, m *Manager, lang string) RuntimeStatus {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		st := statusOf(m, lang)
+		if !st.Installing {
+			return st
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s install did not finish", lang)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestStatusReportsMissingRuntimes(t *testing.T) {
+	m := NewManager(testCfg(t))
+	st := m.Status()
+	require.Len(t, st, 2)
+	assert.Equal(t, langPython, st[0].Language)
+	assert.False(t, st[0].Ready)
+	assert.False(t, st[0].Installing)
+	assert.Equal(t, -1.0, st[0].Progress, "unknown progress is -1, not a misleading 0%")
+	assert.Empty(t, st[0].Error)
+	assert.Equal(t, langBun, st[1].Language)
+}
+
+func TestStartInstallRunsInBackground(t *testing.T) {
+	m := NewManager(testCfg(t))
+	started := make(chan struct{})
+	release := make(chan struct{})
+	m.installFn[langPython] = func() error {
+		close(started)
+		<-release
+		return errors.New("fallo de red")
+	}
+
+	require.NoError(t, m.StartInstall(langPython))
+	<-started
+
+	// a second request while the first one runs is reported as busy
+	var busy ErrInstallBusy
+	assert.ErrorAs(t, m.StartInstall(langPython), &busy)
+
+	close(release)
+	st := waitInstall(t, m, langPython)
+	assert.False(t, st.Installing)
+	assert.Equal(t, "fallo de red", st.Error)
+	assert.False(t, st.Ready)
+
+	// a retry clears the previous error and installs for real
+	m.installFn[langPython] = func() error {
+		py := filepath.Join(m.cfg.PythonRoot, "python", "bin", "python3")
+		if err := os.MkdirAll(filepath.Dir(py), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(py, []byte("#!/bin/sh\n"), 0o755)
+	}
+	require.NoError(t, m.StartInstall(langPython))
+	st = waitInstall(t, m, langPython)
+	assert.True(t, st.Ready)
+	assert.Empty(t, st.Error)
+}
+
+func TestStartInstallUnknownRuntime(t *testing.T) {
+	m := NewManager(testCfg(t))
+	assert.Error(t, m.StartInstall("cobol"))
+}
+
+func TestStartInstallWhenReadyIsNoop(t *testing.T) {
+	cfg := testCfg(t)
+	py := filepath.Join(cfg.PythonRoot, "python", "bin", "python3")
+	require.NoError(t, os.MkdirAll(filepath.Dir(py), 0o755))
+	require.NoError(t, os.WriteFile(py, []byte("#!/bin/sh\n"), 0o755))
+	m := NewManager(cfg)
+	m.installFn[langPython] = func() error {
+		t.Fatal("installer must not run when the runtime is present")
+		return nil
+	}
+	require.NoError(t, m.StartInstall(langPython))
+	assert.True(t, statusOf(m, langPython).Ready)
+}
+
+func TestUnzipInto(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "bun.zip")
+	f, err := os.Create(archive)
+	require.NoError(t, err)
+	zw := zip.NewWriter(f)
+	for name, body := range map[string]string{
+		"bun-linux-x64/bun":       "#!/bin/sh\necho bun",
+		"bun-linux-x64/README.md": "readme",
+	} {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate})
+		require.NoError(t, err)
+		_, err = w.Write([]byte(body))
+		require.NoError(t, err)
+	}
+	require.NoError(t, zw.Close())
+	require.NoError(t, f.Close())
+
+	dest := t.TempDir()
+	require.NoError(t, unzipInto(archive, dest))
+	data, err := os.ReadFile(filepath.Join(dest, "bun-linux-x64", "bun"))
+	require.NoError(t, err)
+	assert.Equal(t, "#!/bin/sh\necho bun", string(data))
+	data, err = os.ReadFile(filepath.Join(dest, "bun-linux-x64", "README.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "readme", string(data))
+}
+
+func TestUnzipRejectsZipSlip(t *testing.T) {
+	archive := filepath.Join(t.TempDir(), "evil.zip")
+	f, err := os.Create(archive)
+	require.NoError(t, err)
+	zw := zip.NewWriter(f)
+	w, err := zw.Create("../evil.txt")
+	require.NoError(t, err)
+	_, _ = w.Write([]byte("x"))
+	require.NoError(t, zw.Close())
+	require.NoError(t, f.Close())
+
+	dest := t.TempDir()
+	err = unzipInto(archive, dest)
+	require.Error(t, err)
+	_, err = os.Stat(filepath.Join(dest, "..", "evil.txt"))
+	assert.True(t, os.IsNotExist(err), "the entry must not be written outside the destination")
+}
+
+func TestUnzipMissingArchive(t *testing.T) {
+	assert.Error(t, unzipInto(filepath.Join(t.TempDir(), "nope.zip"), t.TempDir()))
+}
+
+func TestDownloadReportsProgress(t *testing.T) {
+	payload := bytes.Repeat([]byte("x"), 300*1024)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "runtime.bin", time.Now(), bytes.NewReader(payload))
+	}))
+	defer srv.Close()
+
+	m := NewManager(testCfg(t))
+	dest := filepath.Join(t.TempDir(), "runtime.bin")
+	require.NoError(t, m.download(langBun, srv.URL, dest))
+	got, err := os.ReadFile(dest)
+	require.NoError(t, err)
+	assert.Equal(t, payload, got)
+	assert.Equal(t, 1.0, statusOf(m, langBun).Progress)
+}
+
+func TestDownloadHTTPError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+	m := NewManager(testCfg(t))
+	err := m.download(langBun, srv.URL, filepath.Join(t.TempDir(), "x.bin"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "404")
 }

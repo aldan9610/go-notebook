@@ -2,8 +2,8 @@ package notebook
 
 import (
 	"bufio"
-	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -14,10 +14,6 @@ import (
 
 	"github.com/aldan9610/go-notebook/internal/runtimes"
 )
-
-// MaxOutputBytes caps cell output kept in memory (per cell). Longer output
-// is truncated with a marker.
-const MaxOutputBytes = 1 << 20 // 1 MiB
 
 // Runner is the interface the engine uses to actually execute a cell
 // program. It allows tmux-backed execution and plain process execution to
@@ -38,6 +34,8 @@ type RunRequest struct {
 	Language Language
 	// Source is the code to execute.
 	Source string
+	// UseTmux requests execution inside a tmux session.
+	UseTmux bool
 	// WorkDir is the working directory (created by the engine).
 	WorkDir string
 	// Env holds extra environment variables.
@@ -71,21 +69,25 @@ func NewProcessRunner(rt *runtimes.Manager) *ProcessRunner {
 	return &ProcessRunner{Runtimes: rt}
 }
 
+// pipeWaitDelay bounds how long Wait blocks for orphaned children that
+// still hold the output pipes after the main process exited (for example
+// a cell starting a background service with `&`).
+const pipeWaitDelay = 2 * time.Second
+
 // Run executes the request. Output (stdout+stderr merged) is written to
 // out as it is produced.
 func (p *ProcessRunner) Run(ctx context.Context, req RunRequest, out io.Writer) (int, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	var cmd *exec.Cmd
 	switch req.Language {
 	case LangBash:
-		shell := "/bin/sh"
-		if p.Runtimes != nil {
-			c, err := p.Runtimes.Resolve("bash")
-			if err == nil && c != nil {
-				shell = c.Argv[0]
-			}
-		}
-		cmd = exec.CommandContext(ctx, shell, "-lc", wrapScript(req.Source))
+		cmd = exec.CommandContext(ctx, p.shell(), "-lc", wrapScript(req.Source))
 	default:
+		if p.Runtimes == nil {
+			return -1, fmt.Errorf("runtime manager unavailable")
+		}
 		rc, err := p.Runtimes.Resolve(string(req.Language))
 		if err != nil {
 			return -1, err
@@ -93,14 +95,18 @@ func (p *ProcessRunner) Run(ctx context.Context, req RunRequest, out io.Writer) 
 		cmd = exec.CommandContext(ctx, rc.Argv[0], rc.Argv[1:]...)
 		cmd.Stdin = strings.NewReader(req.Source)
 	}
-
 	if req.WorkDir != "" {
-		_ = os.MkdirAll(req.WorkDir, 0o755)
+		if err := os.MkdirAll(req.WorkDir, 0o755); err != nil {
+			return -1, err
+		}
 		cmd.Dir = req.WorkDir
 	}
-	if len(req.Env) > 0 {
-		cmd.Env = append(os.Environ(), req.Env...)
-	}
+	cmd.Env = append(os.Environ(), req.Env...)
+
+	// own process group: cancelling the context kills the whole tree
+	configureProcess(cmd)
+	cmd.Cancel = func() error { return killProcessTree(cmd) }
+	cmd.WaitDelay = pipeWaitDelay
 
 	// single pipe for both stdout and stderr keeps ordering stable
 	pr, pw, err := os.Pipe()
@@ -117,22 +123,14 @@ func (p *ProcessRunner) Run(ctx context.Context, req RunRequest, out io.Writer) 
 	}
 	pw.Close()
 
-	var written int64
 	var writeErr error
 	go func() {
 		buf := make([]byte, 32*1024)
 		for {
 			n, rerr := pr.Read(buf)
 			if n > 0 {
-				written += int64(n)
-				if written <= MaxOutputBytes {
-					if _, werr := out.Write(buf[:n]); werr != nil {
-						writeErr = werr
-					}
-				} else if written-int64(n) < MaxOutputBytes {
-					keep := MaxOutputBytes - (written - int64(n))
-					_, _ = out.Write(buf[:keep])
-					_, _ = io.WriteString(out, "\n...[output truncated]")
+				if _, werr := out.Write(buf[:n]); werr != nil && writeErr == nil {
+					writeErr = werr
 				}
 			}
 			if rerr != nil {
@@ -144,11 +142,24 @@ func (p *ProcessRunner) Run(ctx context.Context, req RunRequest, out io.Writer) 
 
 	waitErr := cmd.Wait()
 	pr.Close()
-
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		// process exited fine; only orphaned children kept the pipe open
+		waitErr = nil
+	}
 	if writeErr != nil {
 		return exitCode(waitErr), writeErr
 	}
 	return exitCode(waitErr), nil
+}
+
+// shell returns the login shell used for bash cells.
+func (p *ProcessRunner) shell() string {
+	if p.Runtimes != nil {
+		if c, err := p.Runtimes.Resolve("bash"); err == nil && c != nil && len(c.Argv) > 0 {
+			return c.Argv[0]
+		}
+	}
+	return "/bin/sh"
 }
 
 // exitCode extracts the process exit code from a Wait error, returning -1
@@ -158,25 +169,10 @@ func exitCode(waitErr error) int {
 		return 0
 	}
 	var ee *exec.ExitError
-	if errorsAs(waitErr, &ee) {
+	if errors.As(waitErr, &ee) {
 		return ee.ExitCode()
 	}
 	return -1
-}
-
-func errorsAs(err error, target **exec.ExitError) bool {
-	for err != nil {
-		if e, ok := err.(*exec.ExitError); ok {
-			*target = e
-			return true
-		}
-		u, ok := err.(interface{ Unwrap() error })
-		if !ok {
-			return false
-		}
-		err = u.Unwrap()
-	}
-	return false
 }
 
 // wrapScript makes empty cells a no-op success.
@@ -207,6 +203,8 @@ type cellKey struct{ notebook, cell string }
 
 // RunHandle exposes an in-flight execution.
 type RunHandle struct {
+	// CellID is the cell being executed.
+	CellID string
 	// Cancel stops the run.
 	Cancel context.CancelFunc
 	// Done is closed when the run finishes.
@@ -232,16 +230,30 @@ func NewEngineWithDone(runner, tmuxRunner Runner, rt *runtimes.Manager, onDone f
 	return e
 }
 
+// ErrNotExecutable is returned when a text cell is executed.
+type ErrNotExecutable struct{ CellID string }
+
+func (e ErrNotExecutable) Error() string {
+	return fmt.Sprintf("cell %s is a text cell and cannot be executed", e.CellID)
+}
+
 // Execute starts a cell asynchronously. It returns an error when the
 // standalone interpreter is missing (caller may offer to install it) and
 // the existing handle when the cell is already running. Cells run
 // concurrently: each execution gets its own goroutine and process.
 func (e *Engine) Execute(nb *Notebook, cell *Cell, workDir string, env []string) (*RunHandle, error) {
-	if cell.Language != LangBash {
+	if cell.Kind() != KindCode {
+		return nil, ErrNotExecutable{CellID: cell.ID()}
+	}
+	lang := cell.Language()
+	if !IsValidLanguage(lang) {
+		return nil, fmt.Errorf("unsupported language %q", lang)
+	}
+	if lang != LangBash {
 		if e.runtimes == nil {
 			return nil, fmt.Errorf("runtime manager unavailable")
 		}
-		switch cell.Language {
+		switch lang {
 		case LangPython:
 			if !e.runtimes.IsPythonReady() {
 				return nil, ErrRuntimeMissing{Language: LangPython}
@@ -250,73 +262,40 @@ func (e *Engine) Execute(nb *Notebook, cell *Cell, workDir string, env []string)
 			if !e.runtimes.IsBunReady() {
 				return nil, ErrRuntimeMissing{Language: LangBun}
 			}
-		default:
-			return nil, fmt.Errorf("unsupported language %q", cell.Language)
 		}
 	}
 
 	e.mu.Lock()
-	key := cellKey{nb.ID, cell.ID}
+	key := cellKey{nb.ID(), cell.ID()}
 	if h, dup := e.runs[key]; dup {
 		e.mu.Unlock()
 		return h, nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &RunHandle{Cancel: cancel, Done: make(chan struct{})}
+	h := &RunHandle{CellID: cell.ID(), Cancel: cancel, Done: make(chan struct{})}
 	e.runs[key] = h
 	e.mu.Unlock()
 
+	// beginRun snapshots the code under the cell lock, so an edit that
+	// arrives later never leaks into this execution.
+	req := cell.beginRun(RunRequest{NotebookID: nb.ID(), CellID: cell.ID(), WorkDir: workDir, Env: env})
 	runner := e.runner
-	if cell.UseTmux && e.tmuxRunner != nil {
+	if req.UseTmux && e.tmuxRunner != nil {
 		runner = e.tmuxRunner
 	}
-
-	req := RunRequest{
-		NotebookID: nb.ID,
-		CellID:     cell.ID,
-		Language:   cell.Language,
-		Source:     cell.Source,
-		WorkDir:    workDir,
-		Env:        env,
-	}
-	if cell.Language != LangBash && e.runtimes != nil {
-		if rc, err := e.runtimes.Resolve(string(cell.Language)); err == nil {
+	if lang != LangBash && e.runtimes != nil {
+		if rc, err := e.runtimes.Resolve(string(lang)); err == nil {
 			req.Argv = rc.Argv
 		} else {
-			req.Argv = DefaultInterpreter(cell.Language)
+			req.Argv = DefaultInterpreter(lang)
 		}
 	}
-
-	now := time.Now()
-	cell.Status = CellRunning
-	cell.StartedAt = &now
-	cell.FinishedAt = nil
-	cell.Output = ""
-	cell.ExitCode = -1
+	out := cell.OutputWriter()
 
 	go func() {
 		defer close(h.Done)
-		var buf safeBuffer
-		code, runErr := runner.Run(ctx, req, &buf)
-		cell.Output = buf.String()
-		fin := time.Now()
-		cell.FinishedAt = &fin
-		cell.ExitCode = code
-		switch {
-		case ctx.Err() != nil:
-			cell.Status = CellStopped
-			cell.Output += "\n[cell stopped by user]"
-		case runErr != nil:
-			cell.Status = CellError
-			if cell.Output != "" {
-				cell.Output += "\n"
-			}
-			cell.Output += runErr.Error()
-		case code != 0:
-			cell.Status = CellError
-		default:
-			cell.Status = CellDone
-		}
+		code, runErr := runner.Run(ctx, req, out)
+		cell.finishRun(runOutcome{code: code, err: runErr, stops: ctx.Err() != nil})
 		e.mu.Lock()
 		delete(e.runs, key)
 		e.mu.Unlock()
@@ -349,6 +328,33 @@ func (e *Engine) IsRunning(notebookID, cellID string) bool {
 	return ok
 }
 
+// Running returns the ids of the cells of a notebook currently executing.
+func (e *Engine) Running(notebookID string) []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var ids []string
+	for k := range e.runs {
+		if k.notebook == notebookID {
+			ids = append(ids, k.cell)
+		}
+	}
+	sortStrings(ids)
+	return ids
+}
+
+// RunningCount returns how many cells of a notebook are executing.
+func (e *Engine) RunningCount(notebookID string) int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	n := 0
+	for k := range e.runs {
+		if k.notebook == notebookID {
+			n++
+		}
+	}
+	return n
+}
+
 // Stop cancels a running cell (returns false when not running).
 func (e *Engine) Stop(notebookID, cellID string) bool {
 	e.mu.Lock()
@@ -361,22 +367,29 @@ func (e *Engine) Stop(notebookID, cellID string) bool {
 	return true
 }
 
-// safeBuffer is a bytes.Buffer safe for concurrent Write/String.
-type safeBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+// StopAll cancels every running cell of a notebook and returns how many
+// were stopped.
+func (e *Engine) StopAll(notebookID string) int {
+	e.mu.Lock()
+	var handles []*RunHandle
+	for k, h := range e.runs {
+		if k.notebook == notebookID {
+			handles = append(handles, h)
+		}
+	}
+	e.mu.Unlock()
+	for _, h := range handles {
+		h.Cancel()
+	}
+	return len(handles)
 }
 
-func (b *safeBuffer) Write(p []byte) (int, error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.Write(p)
-}
-
-func (b *safeBuffer) String() string {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.buf.String()
+func sortStrings(s []string) {
+	for i := 1; i < len(s); i++ {
+		for j := i; j > 0 && s[j] < s[j-1]; j-- {
+			s[j], s[j-1] = s[j-1], s[j]
+		}
+	}
 }
 
 // LineScanner splits a reader into trimmed lines (test helper).
