@@ -42,26 +42,37 @@ type Config struct {
 	// ZrokToken is the account token used to enable the zrok environment.
 	ZrokToken string
 
-	// WorkDir is the default working directory for cell execution.
+	// ZrokRoot overrides the zrok environment directory (default: the
+	// zrok CLI location, ~/.zrok2).
+	ZrokRoot string
+
+	// WorkDir is the working directory for cell execution and terminals:
+	// the directory the server was started from unless configured.
 	WorkDir string
+
+	// FilesRoot jails the file explorer to one directory. Empty means the
+	// whole filesystem of the server (the default).
+	FilesRoot string
 }
 
 // FromEnv builds a Config from environment variables, applying defaults.
 // It does not fail if values are missing; it fills sensible defaults.
 func FromEnv() *Config {
 	c := &Config{
-		Host:        getEnv("NB_HOST", "127.0.0.1"),
-		Port:        getEnvInt("NB_PORT", 7400),
-		DataDir:     getEnv("NB_DATA_DIR", defaultDataDir()),
-		TmuxEnabled: getEnvBool("NB_TMUX", false),
-		TmuxBinary:  getEnv("NB_TMUX_BIN", ""),
+		Host:         getEnv("NB_HOST", "127.0.0.1"),
+		Port:         getEnvInt("NB_PORT", 7400),
+		DataDir:      getEnv("NB_DATA_DIR", defaultDataDir()),
+		TmuxEnabled:  getEnvBool("NB_TMUX", false),
+		TmuxBinary:   getEnv("NB_TMUX_BIN", ""),
 		DefaultShell: getEnv("NB_SHELL", defaultShell()),
-		PythonRoot:  getEnv("NB_PYTHON_ROOT", ""),
-		BunRoot:     getEnv("NB_BUN_ROOT", ""),
+		PythonRoot:   getEnv("NB_PYTHON_ROOT", ""),
+		BunRoot:      getEnv("NB_BUN_ROOT", ""),
 		AutoDownload: getEnvBool("NB_AUTO_DL", false),
-		ShareMode:   strings.ToLower(getEnv("NB_SHARE_MODE", "off")),
-		ZrokToken:   getEnv("NB_ZROK_TOKEN", ""),
-		WorkDir:     getEnv("NB_WORK_DIR", ""),
+		ShareMode:    strings.ToLower(getEnv("NB_SHARE_MODE", "off")),
+		ZrokToken:    getEnv("NB_ZROK_TOKEN", ""),
+		ZrokRoot:     getEnv("NB_ZROK_ROOT", ""),
+		WorkDir:      getEnv("NB_WORK_DIR", ""),
+		FilesRoot:    getEnv("NB_FILES_ROOT", ""),
 	}
 	if c.PythonRoot == "" {
 		c.PythonRoot = filepath.Join(c.DataDir, "python")
@@ -70,12 +81,23 @@ func FromEnv() *Config {
 		c.BunRoot = filepath.Join(c.DataDir, "bun")
 	}
 	if c.WorkDir == "" {
-		c.WorkDir = filepath.Join(c.DataDir, "work")
+		// cells and terminals run where the server was started, like a
+		// Jupyter kernel started from the project directory
+		c.WorkDir = launchDir()
 	}
 	if !isShareMode(c.ShareMode) {
 		c.ShareMode = "off"
 	}
 	return c
+}
+
+// launchDir is the directory the server was started from.
+func launchDir() string {
+	wd, err := os.Getwd()
+	if err != nil || wd == "" {
+		return defaultDataDir()
+	}
+	return wd
 }
 
 // Validate returns an error when required configuration is inconsistent.

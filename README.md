@@ -1,94 +1,110 @@
 # go-notebook
 
-Servidor de notebooks tipo Jupyter/Colab escrito en Go, con **ejecución
-concurrente de celdas**, soporte multi-lenguaje y **terminal interactiva**
-en el navegador.
+Cuaderno de código al estilo de Jupyter/Colab que corre en tu propio servidor, escrito en Go. La diferencia principal es que **las celdas se ejecutan en paralelo**: cada celda elige su lenguaje y puedes lanzar varias a la vez sin esperar a que termine la anterior.
 
 ## Características
 
-- **Celdas concurrentes**: varias celdas del mismo notebook se ejecutan a
-  la vez (goroutine + proceso OS por celda), a diferencia de Jupyter.
-- **Multi-lenguaje por celda**:
-  - `bash` (por defecto) — comandos de terminal reales con salida correcta
-  - `python` — distribución standalone (no la del sistema), descargada y
-    gestionada por la propia app
-  - `bun` — runtime standalone de JS/TS
-- **Terminal interactiva** en el navegador (PTY real vía WebSocket,
-  xterm.js embebido) — pensada para que los comandos bash se sientan nativos.
-- **tmux opcional por celda** (checkbox): la celda se ejecuta dentro de una
-  sesión tmux gestionada con la librería [gomux].
-- **zrok SDK**: al arrancar se puede exponer la interfaz al exterior con
-  `-share public|private -zrok-token ...`; panel para crear/parar shares
-  de cualquier servicio local.
-- **Explorador de archivos** con CRUD completo (leer, crear, editar,
-  subir, descargar, borrar, renombrar, copiar, carpetas).
-- **Sin CDN**: HTMX, Alpine.js, DaisyUI, xterm.js y todo el CSS/JS van
-  embebidos en el binario.
+- **Bash** (lenguaje por defecto), con salida en vivo pensada para la terminal: colores, líneas largas y actualización mientras el comando sigue corriendo.
+- **Python** y **JavaScript/TypeScript (bun)** con runtimes independientes, no los del sistema. Se descargan en el directorio de datos la primera vez que se usan (o al pulsar «Instalar» en la celda).
+- **Terminal interactiva** en el navegador (PTY real sobre WebSocket, con xterm.js embebido) sobre el servidor donde corre la aplicación, con varias pestañas. Se abre con el botón «Terminal» o con <kbd>Ctrl</kbd>+<kbd>`</kbd>.
+- **tmux**: cada celda puede ejecutarse dentro de una sesión de tmux (casilla «tmux» en la celda), o todas por defecto con `-tmux`.
+- **Explorador de archivos del servidor**: navegar, crear carpetas, subir, ver, editar, renombrar o mover y borrar archivos de todo el sistema de archivos del servidor.
+- **zrok**: compartir la interfaz (pública o privada) al arrancar y exponer servicios locales desde el panel «Compartir».
+- **Sin CDN**: HTMX, Alpine.js, CodeMirror, xterm.js y el CSS van embebidos en el binario. Las dependencias Go están en `vendor/`.
 
-## Stack
+## Puesta en marcha
 
-| Capa | Tecnología |
+Descarga el archivo de tu plataforma desde la página de [releases](https://github.com/aldan9610/go-notebook/releases) (hay builds para Ubuntu 22.04 y Windows), descomprímelo y ejecuta el binario:
+
+```bash
+./go-notebook                      # Linux
+go-notebook.exe                    # Windows
+```
+
+Abre <http://127.0.0.1:7400>. La aplicación crea un cuaderno de bienvenida la primera vez.
+
+Ejemplos:
+
+```bash
+# escuchar en todas las interfaces, en otro puerto y con otro directorio de trabajo
+./go-notebook -host 0.0.0.0 -port 8080 -work-dir /srv/proyecto
+
+# ejecutar las celdas dentro de tmux por defecto
+./go-notebook -tmux
+
+# compartir la interfaz con zrok (pública o privada)
+./go-notebook -share public  -zrok-token <TOKEN_DE_CUENTA_ZROK>
+./go-notebook -share private -zrok-token <TOKEN_DE_CUENTA_ZROK>
+
+# limitar el explorador de archivos a una sola carpeta
+./go-notebook -files-root /srv/proyecto
+```
+
+## Flags y variables de entorno
+
+| Flag | Variable | Por defecto | Descripción |
+| --- | --- | --- | --- |
+| `-host` | `NB_HOST` | `127.0.0.1` | Dirección de escucha HTTP. |
+| `-port` | `NB_PORT` | `7400` | Puerto HTTP. |
+| `-data` | `NB_DATA_DIR` | — | Directorio de datos: cuadernos, runtimes y sockets de tmux. |
+| `-work-dir` | `NB_WORK_DIR` | Directorio actual | Directorio de trabajo de las celdas y las terminales; carpeta inicial del explorador. |
+| `-files-root` | `NB_FILES_ROOT` | Todo el sistema de archivos | Limita el explorador de archivos a esta carpeta. |
+| `-tmux` | `NB_TMUX` | `off` | Ejecutar las celdas dentro de tmux por defecto. |
+| `-tmux-bin` | `NB_TMUX_BIN` | `tmux` del `PATH` | Ruta del binario de tmux. |
+| `-share` | `NB_SHARE_MODE` | `off` | Compartir la interfaz con zrok al arrancar: `public`, `private` u `off`. |
+| `-zrok-token` | `NB_ZROK_TOKEN` | — | Token de cuenta de zrok usado para habilitar el entorno. |
+| `-zrok-root` | `NB_ZROK_ROOT` | `~/.zrok2` | Directorio del entorno de zrok. |
+| `-auto-download` | `NB_AUTO_DL` | `off` | Descargar sin preguntar los runtimes de Python y bun que falten. |
+
+Otras variables: `NB_SHELL` (shell de las celdas Bash y de la terminal), `NB_PYTHON_ROOT` y `NB_BUN_ROOT` (dónde se instalan los runtimes independientes).
+
+## Uso del cuaderno
+
+- **Ejecutar una celda**: botón ▶ de la celda o <kbd>Ctrl</kbd>+<kbd>Enter</kbd>. El código del editor se guarda antes de ejecutarlo.
+- **Ejecutar todo**: «▶ Ejecutar todo» lanza todas las celdas de código a la vez; en el menú ▾ está la ejecución en orden y «Detener todo».
+- **Lenguaje y tmux**: el selector de cada celda cambia entre Bash, Python y JavaScript/TypeScript; la casilla «tmux» ejecuta esa celda dentro de una sesión de tmux.
+- **Insertar celdas**: «+ Código» y «+ Texto» al final del cuaderno (<kbd>Ctrl</kbd>+<kbd>M</kbd> <kbd>A</kbd> para una celda de código) o desde el menú de cada celda, que también permite moverla, convertirla de código a texto, limpiar su salida o borrarla.
+- **Celdas de texto**: Markdown. El lápiz o un doble clic sobre el texto abren el editor.
+- **Explorador de archivos**: en la pestaña «Archivos» del panel lateral. Muestra el servidor donde corre la aplicación (nombre, sistema, usuario y espacio libre) y abre el directorio de trabajo; con los accesos rápidos `/`, `Inicio` y el proyecto se llega al resto del sistema de archivos.
+
+## Seguridad
+
+Las celdas, la terminal y el explorador de archivos trabajan con los permisos del usuario que ejecuta la aplicación. La interfaz no tiene inicio de sesión: si escuchas en otra dirección que `127.0.0.1`, o compartes la interfaz con zrok en modo público, cualquiera que llegue a ella puede ejecutar comandos en el servidor. Usa `-share private` o `-files-root` para reducir el alcance.
+
+## Compilación
+
+Requiere Go 1.27 o posterior. Las dependencias Go están en `vendor/`, así que el binario se compila sin red:
+
+```bash
+go build -o go-notebook ./cmd/server
+```
+
+Con [Task](https://taskfile.dev):
+
+| Tarea | Qué hace |
 | --- | --- |
-| Servidor | Go 1.27 + Fiber v3 |
-| Networking | HTMX + WebSocket (terminal) |
-| Lógica navegador | Alpine.js (ligero, sin React/Angular) |
-| CSS | DaisyUI (sobre Tailwind) |
-| Terminal | xterm.js |
-| tmux | gomux (wrapper Go) |
-| Túneles | zrok SDK para Go |
-| Build | [Taskfile](https://taskfile.dev) |
+| `task build-web` | Vuelve a generar el CSS a partir de `web/src/` (necesita Node.js; el resultado ya está incluido en el repositorio). |
+| `task build` | Compila el binario con la versión indicada. |
+| `task test` | Tests unitarios. |
+| `task test-race` | Tests unitarios con el detector de carreras (necesita `CGO_ENABLED=1`). |
+| `task release` | Archivos para Linux y Windows en `dist/`. |
 
-## Uso
-
-```bash
-# build completo (assets + binario), offline una vez hecho `task vendor`
-task build
-
-# arrancar
-./bin/go-notebook -port 7400 -data ~/.go-notebook
-
-# exponer al mundo vía zrok (share público o privado)
-./bin/go-notebook -share public  -zrok-token <TU_TOKEN>
-./bin/go-notebook -share private -zrok-token <TU_TOKEN>
-
-# ejecutar celdas dentro de tmux por defecto
-./bin/go-notebook -tmux
-```
-
-Flags principales: `-host`, `-port`, `-data`, `-tmux`, `-tmux-bin`,
-`-share {public|private|off}`, `-zrok-token`. Equivalente por variables de
-entorno: `NB_HOST`, `NB_PORT`, `NB_DATA_DIR`, `NB_TMUX`, `NB_TMUX_BIN`,
-`NB_SHARE_MODE`, `NB_ZROK_TOKEN`.
-
-## Desarrollo
-
-```bash
-task test               # tests unitarios
-task test-integration   # arranca el binario real y prueba la API
-task vendor             # vendorea dependencias Go (compile offline)
-task release            # binarios linux/windows en dist/
-```
+Los tests de integración (`go test ./integration/`) compilan el binario real, lo arrancan y lo prueban por HTTP.
 
 ## Estructura
 
 ```
-cmd/server/          entrypoint + CLI flags
-internal/config/     configuración (env + flags)
-internal/notebook/    modelo de celdas, store JSON, motor concurrente
-internal/runtimes/   gestión de python/bun standalone (descarga+extract)
-internal/tmuxsrv/     runner de celdas vía gomux (tmux)
-internal/terminal/    sesiones PTY para la terminal del navegador
-internal/filesrv/     explorador de archivos sandboxeado (CRUD)
-internal/zroksvc/     integración zrok (enable, shares, listener)
-internal/web/         Fiber v3: API HTTP + assets embebidos (go:embed)
-integration/          tests de integración (server real)
-web/assets-src/       assets JS/CSS vendoreados en el repo
-vendor/               dependencias Go vendoreadas
+cmd/server/          punto de entrada y flags
+internal/config/     configuración (variables de entorno + flags)
+internal/notebook/   modelo de celdas, almacén JSON y motor de ejecución concurrente
+internal/runtimes/   descarga y gestión de los runtimes independientes de Python y bun
+internal/tmuxsrv/    ejecución de celdas dentro de tmux
+internal/terminal/   sesiones PTY de la terminal del navegador
+internal/filesrv/    operaciones sobre el sistema de archivos
+internal/zroksvc/    integración con el SDK de zrok
+internal/web/        Fiber v3: interfaz, API y recursos estáticos embebidos
+internal/sysinfo/    datos del servidor mostrados en el panel
+web/                 fuentes del CSS y herramientas de compilación
+integration/         tests de integración
+vendor/              dependencias Go vendoreadas
 ```
-
-## Notas
-
-- El runtime de python/bun se descarga la primera vez que se pide
-  (botón/endpoint `/api/runtimes/install`); luego todo funciona offline.
-- Las rutas del explorador de archivos están sandboxeadas al directorio
-  `data/work` — no se puede escapar con `../`.

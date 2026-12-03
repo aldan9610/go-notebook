@@ -11,20 +11,23 @@ tasks:
       - task: build
 
   build-web:
-    desc: Copy vendored web assets into the embed dir
+    desc: Compile Tailwind + DaisyUI and copy the vendored JS/CSS into the embed dir (no network)
     cmds:
-      - mkdir -p internal/web/static/js internal/web/static/css
-      - cp web/assets-src/js/*.js internal/web/static/js/
-      - cp web/assets-src/css/*.css internal/web/static/css/
+      - node web/build.mjs
     sources:
-      - web/assets-src/**/*
+      - web/src/**/*
+      - web/tailwind.config.mjs
+      - web/build.mjs
+      - internal/web/templates/**/*
+      - internal/web/static/js/**/*
     generates:
-      - internal/web/static/**/*
+      - internal/web/static/css/app.css
+      - internal/web/static/vendor/**/*
 
   build:
     desc: Build the server binary (vendored deps, no network)
     cmds:
-      - go build -o bin/go-notebook ./cmd/server
+      - go build -ldflags "-X main.version={{.VERSION}}" -o bin/go-notebook ./cmd/server
     env:
       CGO_ENABLED: '0'
 
@@ -33,41 +36,16 @@ tasks:
     cmds:
       - go test ./... -count=1
 
-  test-integration:
-    desc: Run integration tests only (boots the real server)
+  test-race:
+    desc: Run the unit tests with the race detector
     cmds:
-      - go test ./integration/... -count=1 -v
-
-  vendor:
-    desc: Vendor all Go dependencies into vendor/
-    cmds:
-      - go mod tidy
-      - go mod vendor
-
-  run:
-    desc: Run the server locally
-    cmds:
-      - task: build-web
-      - go run ./cmd/server -port 7400 -data ./.local-data
+      - go test ./... -race -count=1
 
   release:
-    desc: Build release binaries for linux and windows
+    desc: Cross-compile the release archives for Linux and Windows into dist/
     cmds:
-      - task: build-web
-      - cmd: go build -trimpath -ldflags "-s -w -X main.version={{.VERSION}}" -o dist/go-notebook-linux-amd64 ./cmd/server
-        env:
-          GOOS: linux
-          GOARCH: amd64
-          CGO_ENABLED: '0'
-      - cmd: go build -trimpath -ldflags "-s -w -X main.version={{.VERSION}}" -o dist/go-notebook-windows-amd64.exe ./cmd/server
-        env:
-          GOOS: windows
-          GOARCH: amd64
-          CGO_ENABLED: '0'
-
-  clean:
-    cmds:
-      - rm -rf bin dist internal/web/static/js internal/web/static/css
-
-vars:
-  VERSION: '{{.VERSION | default "dev"}}'
+      - mkdir -p dist
+      - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w -X main.version={{.VERSION}}" -o dist/go-notebook-linux-amd64 ./cmd/server
+      - tar -czf dist/go-notebook-linux-amd64.tar.gz -C dist go-notebook-linux-amd64
+      - CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -X main.version={{.VERSION}}" -o dist/go-notebook-windows-amd64.exe ./cmd/server
+      - cd dist && zip -q go-notebook-windows-amd64.zip go-notebook-windows-amd64.exe

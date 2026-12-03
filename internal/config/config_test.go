@@ -1,6 +1,7 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -25,6 +26,27 @@ func TestFromEnvDefaults(t *testing.T) {
 	}
 	if want := filepath.Join(dir, "python"); c.PythonRoot != want {
 		t.Errorf("python root = %q, want %q", c.PythonRoot, want)
+	}
+	// cells run where the server was started unless NB_WORK_DIR is set
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.WorkDir != wd {
+		t.Errorf("work dir = %q, want the launch directory %q", c.WorkDir, wd)
+	}
+	if c.FilesRoot != "" {
+		t.Errorf("files root = %q, want the whole filesystem", c.FilesRoot)
+	}
+
+	t.Setenv("NB_WORK_DIR", "/srv/proyectos")
+	t.Setenv("NB_FILES_ROOT", "/srv")
+	c = FromEnv()
+	if c.WorkDir != "/srv/proyectos" {
+		t.Errorf("work dir = %q, want /srv/proyectos", c.WorkDir)
+	}
+	if c.FilesRoot != "/srv" {
+		t.Errorf("files root = %q, want /srv", c.FilesRoot)
 	}
 }
 
