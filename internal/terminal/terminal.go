@@ -121,6 +121,9 @@ func (s *Session) Read(p []byte) (int, error) { return s.ptmx.Read(p) }
 // Write sends input bytes to the PTY.
 func (s *Session) Write(p []byte) (int, error) { return s.ptmx.Write(p) }
 
+// Close terminates the shell and closes the pty.
+func (s *Session) Close() error { return s.kill() }
+
 // Resize changes the PTY window size.
 func (s *Session) Resize(cols, rows uint16) error {
 	s.mu.Lock()

@@ -198,6 +198,9 @@ type Engine struct {
 	tmuxRunner Runner
 	// runtimes provides runtime state (used for error messages).
 	runtimes *runtimes.Manager
+	// onDone (optional) is invoked with the live notebook after each run
+	// completes (cells already carry final status/output).
+	onDone func(*Notebook)
 }
 
 type cellKey struct{ notebook, cell string }
@@ -219,6 +222,14 @@ func NewEngine(runner, tmuxRunner Runner, rt *runtimes.Manager) *Engine {
 		tmuxRunner: tmuxRunner,
 		runtimes:   rt,
 	}
+}
+
+// NewEngineWithDone is NewEngine plus a completion callback invoked with
+// the live notebook once each run finishes (used to persist results).
+func NewEngineWithDone(runner, tmuxRunner Runner, rt *runtimes.Manager, onDone func(*Notebook)) *Engine {
+	e := NewEngine(runner, tmuxRunner, rt)
+	e.onDone = onDone
+	return e
 }
 
 // Execute starts a cell asynchronously. It returns an error when the
@@ -309,6 +320,9 @@ func (e *Engine) Execute(nb *Notebook, cell *Cell, workDir string, env []string)
 		e.mu.Lock()
 		delete(e.runs, key)
 		e.mu.Unlock()
+		if e.onDone != nil {
+			e.onDone(nb) // live notebook: cells already updated above
+		}
 	}()
 
 	return h, nil

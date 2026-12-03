@@ -93,14 +93,15 @@ func (m *Manager) IsBunReady() bool {
 // pythonDownloadURL returns the URL for a standalone CPython build for
 // the current platform.
 func pythonDownloadURL() string {
+	const tag = "20261201"
 	if runtime.GOOS == "windows" {
-		return "https://github.com/astral-sh/python-build-standalone/releases/download/20251014/cpython-3.12.10+20251014-windows-x86_64-installer.tar.gz"
+		return "https://github.com/astral-sh/python-build-standalone/releases/download/" + tag + "/cpython-3.13.18+" + tag + "-windows-x86_64-install_only.tar.gz"
 	}
 	if runtime.GOOS == "linux" {
 		if runtime.GOARCH == "arm64" {
-			return "https://github.com/astral-sh/python-build-standalone/releases/download/20251014/cpython-3.12.10+20251014-arm64-unknown-linux-gnu-install_only.tar.gz"
+			return "https://github.com/astral-sh/python-build-standalone/releases/download/" + tag + "/cpython-3.13.18+" + tag + "-aarch64-unknown-linux-gnu-install_only.tar.gz"
 		}
-		return "https://github.com/astral-sh/python-build-standalone/releases/download/20251014/cpython-3.12.10+20251014-x86_64-unknown-linux-gnu-install_only.tar.gz"
+		return "https://github.com/astral-sh/python-build-standalone/releases/download/" + tag + "/cpython-3.13.18+" + tag + "-x86_64-unknown-linux-gnu-install_only.tar.gz"
 	}
 	return ""
 }
@@ -163,6 +164,18 @@ func (m *Manager) InstallBun() error {
 	if err := unzipInto(tmpArchive, dest); err != nil {
 		return fmt.Errorf("extract bun: %w", err)
 	}
+	// bun zip extracts as bun-<os>-<arch>/bun; hoist the binary to BunRoot
+	hoisted := filepath.Join(dest, "bun")
+	if _, err := os.Stat(hoisted); err != nil {
+		_ = filepath.Walk(dest, func(p string, info os.FileInfo, err error) error {
+			if err != nil || info.IsDir() || info.Name() != "bun" {
+				return nil
+			}
+			_ = os.Rename(p, hoisted)
+			_ = os.Chmod(hoisted, 0o755)
+			return nil
+		})
+	}
 	return nil
 }
 
@@ -189,38 +202,9 @@ func (m *Manager) download(url, dest string) error {
 // that dest/subdir holds the distribution. subdir names the desired final
 // directory inside dest.
 func extractTarGzMoveSingleRoot(archive, dest, subdir string) error {
-	f, err := os.Open(archive)
+	top, err := tarGzTopLevel(archive)
 	if err != nil {
 		return err
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return err
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	var firstTop string
-	for {
-		hdr, err := tr.Next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return err
-		}
-		if hdr.Typeflag != tar.TypeDir {
-			continue
-		}
-		name := strings.TrimSuffix(hdr.Name, "/")
-		if !strings.Contains(name, "/") {
-			if firstTop == "" {
-				firstTop = name
-			}
-		}
-	}
-	if firstTop == "" {
-		return fmt.Errorf("no top-level directory found in archive")
 	}
 	// extract into staging dir
 	stage := filepath.Join(dest, ".stage")
@@ -235,11 +219,61 @@ func extractTarGzMoveSingleRoot(archive, dest, subdir string) error {
 	if err := os.RemoveAll(final); err != nil {
 		return err
 	}
-	if err := os.Rename(filepath.Join(stage, firstTop), final); err != nil {
+	if err := os.Rename(filepath.Join(stage, top), final); err != nil {
 		return err
 	}
 	os.RemoveAll(stage)
 	return nil
+}
+
+// tarGzTopLevel returns the single top-level directory of an archive
+// (derived from entry names; install-only archives often carry no
+// explicit directory headers).
+func tarGzTopLevel(archive string) (string, error) {
+	f, err := os.Open(archive)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return "", err
+	}
+	tr := tar.NewReader(gz)
+	tops := map[string]bool{}
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
+		name := strings.TrimSuffix(filepath.ToSlash(hdr.Name), "/")
+		if name == "" || name == "." {
+			continue
+		}
+		top := strings.SplitN(name, "/", 2)[0]
+		if top == "" {
+			continue
+		}
+		tops[top] = true
+	}
+	if len(tops) != 1 {
+		return "", fmt.Errorf("expected exactly one top-level directory, found %d (%v)", len(tops), keys(tops))
+	}
+	for k := range tops {
+		return k, nil
+	}
+	return "", fmt.Errorf("unreachable")
+}
+
+func keys(m map[string]bool) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }
 
 func extractTarGzTo(archive, dir string) error {

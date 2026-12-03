@@ -1,0 +1,73 @@
+version: '3'
+
+env:
+  GOFLAGS: -mod=vendor
+
+tasks:
+  default:
+    desc: Build everything (web assets + binary)
+    cmds:
+      - task: build-web
+      - task: build
+
+  build-web:
+    desc: Copy vendored web assets into the embed dir
+    cmds:
+      - mkdir -p internal/web/static/js internal/web/static/css
+      - cp web/assets-src/js/*.js internal/web/static/js/
+      - cp web/assets-src/css/*.css internal/web/static/css/
+    sources:
+      - web/assets-src/**/*
+    generates:
+      - internal/web/static/**/*
+
+  build:
+    desc: Build the server binary (vendored deps, no network)
+    cmds:
+      - go build -o bin/go-notebook ./cmd/server
+    env:
+      CGO_ENABLED: '0'
+
+  test:
+    desc: Run unit + integration tests
+    cmds:
+      - go test ./... -count=1
+
+  test-integration:
+    desc: Run integration tests only (boots the real server)
+    cmds:
+      - go test ./integration/... -count=1 -v
+
+  vendor:
+    desc: Vendor all Go dependencies into vendor/
+    cmds:
+      - go mod tidy
+      - go mod vendor
+
+  run:
+    desc: Run the server locally
+    cmds:
+      - task: build-web
+      - go run ./cmd/server -port 7400 -data ./.local-data
+
+  release:
+    desc: Build release binaries for linux and windows
+    cmds:
+      - task: build-web
+      - cmd: go build -trimpath -ldflags "-s -w -X main.version={{.VERSION}}" -o dist/go-notebook-linux-amd64 ./cmd/server
+        env:
+          GOOS: linux
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+      - cmd: go build -trimpath -ldflags "-s -w -X main.version={{.VERSION}}" -o dist/go-notebook-windows-amd64.exe ./cmd/server
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+
+  clean:
+    cmds:
+      - rm -rf bin dist internal/web/static/js internal/web/static/css
+
+vars:
+  VERSION: '{{.VERSION | default "dev"}}'
