@@ -323,7 +323,13 @@ func (e *Engine) Execute(nb *Notebook, cell *Cell, workDir string, env []string)
 		code, runErr := runner.Run(ctx, req, out)
 		cell.finishRun(runOutcome{code: code, err: runErr, stops: ctx.Err() != nil})
 		e.mu.Lock()
-		delete(e.runs, key)
+		// Only clear this exact handle: if the cell was re-executed
+		// between finishRun and this lock, the map already holds the new
+		// run's handle and deleting it would leave the new run invisible
+		// to Stop/IsRunning for the rest of its execution.
+		if cur, ok := e.runs[key]; ok && cur == h {
+			delete(e.runs, key)
+		}
 		e.mu.Unlock()
 		if e.onDone != nil {
 			e.onDone(nb) // live notebook: cells already updated above

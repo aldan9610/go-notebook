@@ -95,7 +95,12 @@ func (s *Service) Enable(token, host string) error {
 	}
 	// EnableEnvironment expects root.Environment() pre-populated with the
 	// account token (mirrors `zrok enable <token>`)
+	// root is shared with Enabled/ShareService readers: mutate the
+	// environment fields under the service lock so the writes cannot
+	// race with them.
+	s.mu.Lock()
 	root.Environment().AccountToken = token
+	s.mu.Unlock()
 	if host == "" {
 		host, _ = osHostname()
 	}
@@ -106,8 +111,10 @@ func (s *Service) Enable(token, host string) error {
 	if err != nil {
 		return fmt.Errorf("enable zrok environment: %w", err)
 	}
+	s.mu.Lock()
 	root.Environment().ZitiIdentity = env.ZitiIdentity
 	root.Environment().ApiEndpoint = root.Config().ApiEndpoint
+	s.mu.Unlock()
 	if err := root.SetEnvironment(root.Environment()); err != nil {
 		return fmt.Errorf("persist zrok environment: %w", err)
 	}

@@ -18,6 +18,9 @@ type DiskUsage struct {
 }
 
 // DiskUsageOf returns the capacity of the filesystem holding path.
+// Used counts the blocks allocated to data (Total-Bavail includes the
+// root-reserved blocks, so Used+Free adds up to exactly Total and the
+// usage percentage never exceeds 100%).
 func DiskUsageOf(path string) (*DiskUsage, error) {
 	var st unix.Statfs_t
 	if err := unix.Statfs(path, &st); err != nil {
@@ -26,7 +29,7 @@ func DiskUsageOf(path string) (*DiskUsage, error) {
 	bsize := uint64(st.Bsize)
 	total := st.Blocks * bsize
 	free := st.Bavail * bsize
-	return &DiskUsage{Total: total, Used: total - st.Bfree*bsize, Free: free}, nil
+	return &DiskUsage{Total: total, Used: total - free, Free: free}, nil
 }
 
 // osPrettyName returns the human readable distribution name on Linux
