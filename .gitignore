@@ -3,8 +3,10 @@ bin/
 dist/
 build/bin/
 
-# Runtime data (per-machine)
-data/
+# Runtime data (per-machine). Anchored to the repo root so it never
+# excludes embedded data inside vendor/ (golang.org/x/net/publicsuffix
+# needs its data/ files for go:embed, and vendor must build standalone).
+/data/
 *.db
 .env
 .env.local
