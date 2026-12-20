@@ -1,0 +1,104 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Un push nuevo cancela las ejecuciones obsoletas de la misma rama.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: latest
+          args: --timeout=5m
+
+  test:
+    name: test (${{ matrix.os }}/${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Mismas 5 plataformas que compila el release + arm64 Linux.
+        include:
+          - os: ubuntu-24.04
+            arch: amd64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+          - os: macos-14
+            arch: arm64
+          - os: macos-13
+            arch: amd64
+          - os: windows-latest
+            arch: amd64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        # -count=1 evita el cache de resultados entre ejecuciones.
+        # La integración compila y arranca el binario real por HTTP.
+        run: go test ./... -count=1
+      - name: go test (race, amd64/linux)
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -count=1 ./internal/notebook/... ./internal/terminal/... ./internal/filesrv/...
+
+  build:
+    name: build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    needs: [lint, test]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: build
+        env:
+          CGO_ENABLED: '0'
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_SHA::7}" -o dist/go-notebook-${{ matrix.goos }}-${{ matrix.goarch }} ./cmd/server
+          sha256sum dist/go-notebook-* > dist/checksums.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: go-notebook-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/
+          retention-days: 14
