@@ -1,6 +1,5 @@
 # go-notebook
 
-[![CI](https://github.com/aldan9610/go-notebook/actions/workflows/ci.yml/badge.svg)](https://github.com/aldan9610/go-notebook/actions/workflows/ci.yml)
 [![Go Report Card](https://goreportcard.com/badge/github.com/aldan9610/go-notebook)](https://goreportcard.com/report/github.com/aldan9610/go-notebook)
 
 Cuaderno de código al estilo de Jupyter/Colab que corre en tu propio servidor, escrito en Go. La diferencia principal es que **las celdas se ejecutan en paralelo**: cada celda elige su lenguaje y puedes lanzar varias a la vez sin esperar a que termine la anterior.
@@ -93,9 +92,7 @@ Con [Task](https://taskfile.dev):
 | `task test-race` | Tests unitarios con el detector de carreras (necesita `CGO_ENABLED=1`). |
 | `task release` | Archivos para Linux y Windows en `dist/`. |
 
-Los tests de integración (`go test ./integration/`) compilan el binario real, lo arrancan y lo prueban por HTTP.
-
-El CI (`.github/workflows/ci.yml`) ejecuta `go vet`, `golangci-lint` y los tests en Linux (amd64, arm64), macOS y Windows en cada push y pull request.
+Los tests de integración (`go test ./integration/`) compilan el binario real, lo arrancan y lo prueban por HTTP. El proyecto no usa CI en la nube: la verificación (`go vet ./...` + `go test ./...`) se hace en local antes de cada push.
 
 ## Licencia
 

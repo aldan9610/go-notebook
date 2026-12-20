@@ -6,7 +6,7 @@ corta a propósito, así que estas reglas son pocas y estrictas.
 ## Reglas de oro
 
 1. **Toda contribución pasa por PR a `main`.** Sin pushes directos, aunque
-   seas el maintainer: el CI de GitHub Actions debe ver cada cambio.
+   seas el maintainer: cada cambio llega revisado al historial.
 2. **Los binarios no se commitean.** Ni `bin/`, ni `dist/`, ni runtimes
    descargados (`python/`, `bun/` bajo el directorio de datos).
 3. **Sin dependencias nuevas sin justificación.** El `vendor/` ya pesa;
@@ -15,10 +15,10 @@ corta a propósito, así que estas reglas son pocas y estrictas.
 
 ## Requisitos de un PR
 
-Un PR se revisa solo cuando cumple todo esto:
+El proyecto no usa CI en la nube: la verificación es local y se hace
+antes de abrir el PR. Un PR se revisa solo cuando cumple todo esto:
 
 - `go vet ./...` limpio.
-- `golangci-lint run ./...` sin hallazgos (config en `.golangci.yml`).
 - `go test ./...` en verde, incluida la integración (`go test ./integration/...`).
 - Código nuevo cubierto por tests: si tocas `internal/`, aporta el test que
   falle sin tu cambio. La cobertura global no debe bajar.
@@ -35,11 +35,11 @@ go build ./cmd/server
 
 # verificación completa antes de abrir el PR
 go vet ./...
-golangci-lint run ./...
 go test ./... -count=1
 ```
 
-`Taskfile.yml` envuelve lo mismo: `task build`, `task test`, `task lint`.
+`Taskfile.yml` envuelve lo mismo: `task build`, `task test`,
+`task test-race`.
 
 ## Seguridad
 
