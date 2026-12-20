@@ -7,6 +7,8 @@ import (
 	"archive/tar"
 	"archive/zip"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -194,20 +196,62 @@ func (m *Manager) IsBunReady() bool {
 	return err == nil && c != nil
 }
 
+// pythonReleaseTag is the python-build-standalone release the app pins
+// downloads to. Bumping it requires updating pythonChecksums with the new
+// SHA256SUMS values from that release.
+const pythonReleaseTag = "20261201"
+
+// pythonChecksums maps each python-build-standalone asset file name to its
+// published SHA-256 (from the SHA256SUMS file of pythonReleaseTag). The
+// download is verified against it before extraction, so a tampered or
+// silently replaced archive fails the install instead of executing.
+var pythonChecksums = map[string]string{
+	"cpython-3.13.18+" + pythonReleaseTag + "-x86_64-unknown-linux-gnu-install_only.tar.gz":  "74476ed07c13f985dec8d55715c71154c1b2e88c9bcd0ef3c3ed39e8e14fef0c",
+	"cpython-3.13.18+" + pythonReleaseTag + "-aarch64-unknown-linux-gnu-install_only.tar.gz": "2607b2f0e8ba0147d54cd84ae1f046d5acaadf3f0450322fac9e03b35e87d283",
+	"cpython-3.13.18+" + pythonReleaseTag + "-windows-x86_64-install_only.tar.gz":            "f8d22ea1ca7274e0f48910911c0082b5b0562b1dd254d1aafa56887a2b4eee10",
+}
+
 // pythonDownloadURL returns the URL for a standalone CPython build for
 // the current platform.
 func pythonDownloadURL() string {
-	const tag = "20261201"
 	if runtime.GOOS == "windows" {
-		return "https://github.com/astral-sh/python-build-standalone/releases/download/" + tag + "/cpython-3.13.18+" + tag + "-windows-x86_64-install_only.tar.gz"
+		return pythonAssetURL("cpython-3.13.18+" + pythonReleaseTag + "-windows-x86_64-install_only.tar.gz")
 	}
 	if runtime.GOOS == "linux" {
 		if runtime.GOARCH == "arm64" {
-			return "https://github.com/astral-sh/python-build-standalone/releases/download/" + tag + "/cpython-3.13.18+" + tag + "-aarch64-unknown-linux-gnu-install_only.tar.gz"
+			return pythonAssetURL("cpython-3.13.18+" + pythonReleaseTag + "-aarch64-unknown-linux-gnu-install_only.tar.gz")
 		}
-		return "https://github.com/astral-sh/python-build-standalone/releases/download/" + tag + "/cpython-3.13.18+" + tag + "-x86_64-unknown-linux-gnu-install_only.tar.gz"
+		return pythonAssetURL("cpython-3.13.18+" + pythonReleaseTag + "-x86_64-unknown-linux-gnu-install_only.tar.gz")
 	}
 	return ""
+}
+
+func pythonAssetURL(file string) string {
+	return "https://github.com/astral-sh/python-build-standalone/releases/download/" + pythonReleaseTag + "/" + file
+}
+
+// assetNameOf returns the file name part of a download URL (the key the
+// checksum maps use).
+func assetNameOf(url string) string {
+	if i := strings.LastIndexByte(url, '/'); i >= 0 {
+		return url[i+1:]
+	}
+	return url
+}
+
+// bunVersion pins the bun release downloads use. "latest" would silently
+// change content under the pinned checksums below; every bump must refresh
+// bunChecksums with the new release's hashes.
+const bunVersion = "bun-v1.5.0"
+
+// bunChecksums maps each bun asset file name to its SHA-256, verified
+// after download and before extraction.
+var bunChecksums = map[string]string{
+	"bun-linux-x64.zip":      "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e",
+	"bun-linux-aarch64.zip":  "24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159",
+	"bun-darwin-x64.zip":     "02fc11bf84ae4fc0ff8b63e744f4e25599a277109e144f65b0e2f491bc9e29d5",
+	"bun-darwin-aarch64.zip": "f194c2c97c18cf3b1e55b5be86bcc6f31d8fb614e196da266986df44027e6e67",
+	"bun-windows-x64.zip":    "a0d14cdac6a3b97cb232fa0786fd371f2634241067e3e6b7f0ed73dcb3054511",
 }
 
 // bunDownloadURL returns the URL of a bun standalone zipball for the
@@ -219,9 +263,24 @@ func bunDownloadURL() string {
 		arch = "x64"
 	}
 	if os == "darwin" && runtime.GOARCH == "arm64" {
-		return "https://github.com/oven-sh/bun/releases/latest/download/bun-darwin-aarch64.zip"
+		// Keep the aarch64 spelling bun uses for its darwin arm64 asset.
+		arch = "aarch64"
 	}
-	return fmt.Sprintf("https://github.com/oven-sh/bun/releases/latest/download/bun-%s-%s.zip", os, arch)
+	return fmt.Sprintf("https://github.com/oven-sh/bun/releases/download/%s/bun-%s-%s.zip", bunVersion, os, arch)
+}
+
+// bunAssetName returns the file name of the bun archive for the current
+// platform, matching the keys of bunChecksums.
+func bunAssetName() string {
+	os := runtime.GOOS
+	arch := runtime.GOARCH
+	if arch == "amd64" {
+		arch = "x64"
+	}
+	if os == "darwin" && runtime.GOARCH == "arm64" {
+		arch = "aarch64"
+	}
+	return fmt.Sprintf("bun-%s-%s.zip", os, arch)
 }
 
 // InstallPython downloads and extracts the standalone python into the
@@ -240,7 +299,7 @@ func (m *Manager) InstallPython() error {
 		return err
 	}
 	tmpArchive := filepath.Join(dest, "python-dl.tar.gz")
-	if err := m.download(langPython, url, tmpArchive); err != nil {
+	if err := m.download(langPython, url, tmpArchive, pythonChecksums[assetNameOf(url)]); err != nil {
 		return fmt.Errorf("download python: %w", err)
 	}
 	defer os.Remove(tmpArchive)
@@ -261,7 +320,7 @@ func (m *Manager) InstallBun() error {
 		return err
 	}
 	tmpArchive := filepath.Join(dest, "bun-dl.zip")
-	if err := m.download(langBun, url, tmpArchive); err != nil {
+	if err := m.download(langBun, url, tmpArchive, bunChecksums[bunAssetName()]); err != nil {
 		return fmt.Errorf("download bun: %w", err)
 	}
 	defer os.Remove(tmpArchive)
@@ -284,8 +343,11 @@ func (m *Manager) InstallBun() error {
 }
 
 // download fetches url into dest, reporting the progress of the runtime
-// lang while the transfer runs.
-func (m *Manager) download(lang, url, dest string) error {
+// lang while the transfer runs, and verifies the SHA-256 of the result
+// against wantHash (when non-empty) before returning. The hash is computed
+// while the bytes stream to disk, so no second pass over the archive is
+// needed.
+func (m *Manager) download(lang, url, dest, wantHash string) error {
 	m.setProgress(lang, 0)
 	resp, err := m.HTTPClient.Get(url)
 	if err != nil {
@@ -300,13 +362,24 @@ func (m *Manager) download(lang, url, dest string) error {
 		return err
 	}
 	defer f.Close()
-	var src io.Reader = resp.Body
+	h := sha256.New()
+	var src io.Reader = io.TeeReader(resp.Body, h)
 	if resp.ContentLength > 0 {
-		src = &progressReader{r: resp.Body, total: resp.ContentLength, lang: lang, m: m}
+		src = &progressReader{r: io.TeeReader(resp.Body, h), total: resp.ContentLength, lang: lang, m: m}
 	}
-	_, err = io.Copy(f, src)
-	if err != nil {
+	if _, err := io.Copy(f, src); err != nil {
 		return err
+	}
+	if wantHash == "" {
+		m.setProgress(lang, 1)
+		return nil
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(got, wantHash) {
+		// A checksum mismatch means the archive must not be extracted:
+		// remove it so a later retry does not consume a known-bad file.
+		os.Remove(dest)
+		return fmt.Errorf("checksum mismatch for %s: got %s, want %s", url, got, wantHash)
 	}
 	m.setProgress(lang, 1)
 	return nil

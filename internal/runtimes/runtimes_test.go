@@ -3,11 +3,14 @@ package runtimes
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,7 +243,7 @@ func TestDownloadReportsProgress(t *testing.T) {
 
 	m := NewManager(testCfg(t))
 	dest := filepath.Join(t.TempDir(), "runtime.bin")
-	require.NoError(t, m.download(langBun, srv.URL, dest))
+	require.NoError(t, m.download(langBun, srv.URL, dest, ""))
 	got, err := os.ReadFile(dest)
 	require.NoError(t, err)
 	assert.Equal(t, payload, got)
@@ -253,7 +256,83 @@ func TestDownloadHTTPError(t *testing.T) {
 	}))
 	defer srv.Close()
 	m := NewManager(testCfg(t))
-	err := m.download(langBun, srv.URL, filepath.Join(t.TempDir(), "x.bin"))
+	err := m.download(langBun, srv.URL, filepath.Join(t.TempDir(), "x.bin"), "")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "404")
+}
+
+// sha256Hex is the helper every checksum test uses.
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestDownloadVerifiesChecksum(t *testing.T) {
+	payload := []byte("contenido-verificado")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+	defer srv.Close()
+
+	m := NewManager(testCfg(t))
+	dest := filepath.Join(t.TempDir(), "runtime.bin")
+
+	require.NoError(t, m.download(langBun, srv.URL, dest, sha256Hex(payload)))
+	got, err := os.ReadFile(dest)
+	require.NoError(t, err)
+	assert.Equal(t, payload, got)
+}
+
+func TestDownloadRejectsChecksumMismatch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("contenido-manipulado"))
+	}))
+	defer srv.Close()
+
+	m := NewManager(testCfg(t))
+	dest := filepath.Join(t.TempDir(), "runtime.bin")
+	err := m.download(langBun, srv.URL, dest, strings.Repeat("0", 64))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "checksum mismatch")
+	// A bad archive must not survive on disk for a later attempt to pick up.
+	_, statErr := os.Stat(dest)
+	assert.True(t, os.IsNotExist(statErr), "tampered archive must be removed")
+}
+
+func TestDownloadVerifiesChecksumUnknownLength(t *testing.T) {
+	// No Content-Length header path: the hash is computed without
+	// progressReader wrapping the TeeReader.
+	payload := []byte("sin-content-length")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(payload) // implicit chunked, no Content-Length
+	}))
+	defer srv.Close()
+
+	m := NewManager(testCfg(t))
+	dest := filepath.Join(t.TempDir(), "runtime.bin")
+	require.NoError(t, m.download(langBun, srv.URL, dest, sha256Hex(payload)))
+	got, err := os.ReadFile(dest)
+	require.NoError(t, err)
+	assert.Equal(t, payload, got)
+}
+
+func TestPinnedDownloadURLs(t *testing.T) {
+	// The pinned URLs must resolve to assets with pinned checksums: the
+	// lookups return "" when the name is not in the map, which is exactly
+	// what we assert against.
+	for _, u := range []string{pythonDownloadURL()} {
+		if u == "" {
+			continue // unsupported platform in this runner
+		}
+		name := assetNameOf(u)
+		assert.NotEmpty(t, pythonChecksums[name], "python asset %q has no pinned checksum", name)
+		assert.Contains(t, u, pythonReleaseTag, "python URL must use the pinned release tag")
+	}
+	bun := bunDownloadURL()
+	if bun == "" {
+		t.Skip("no bun asset for this platform")
+	}
+	assert.Contains(t, bun, "/download/"+bunVersion+"/", "bun URL must use the pinned version")
+	assert.NotEmpty(t, bunChecksums[bunAssetName()], "bun asset %q has no pinned checksum", bunAssetName())
 }

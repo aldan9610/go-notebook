@@ -79,7 +79,7 @@ func FromEnv() *Config {
 		ZrokRoot:     getEnv("NB_ZROK_ROOT", ""),
 		WorkDir:      getEnv("NB_WORK_DIR", ""),
 		FilesRoot:    getEnv("NB_FILES_ROOT", ""),
-		AuthToken:   firstNonEmpty(os.Getenv("NB_AUTH_TOKEN"), os.Getenv("NB_TOKEN")),
+		AuthToken:    firstNonEmpty(os.Getenv("NB_AUTH_TOKEN"), os.Getenv("NB_TOKEN")),
 	}
 	if c.PythonRoot == "" {
 		c.PythonRoot = filepath.Join(c.DataDir, "python")

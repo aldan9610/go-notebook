@@ -1,11 +1,14 @@
 # go-notebook
 
+[![CI](https://github.com/aldan9610/go-notebook/actions/workflows/ci.yml/badge.svg)](https://github.com/aldan9610/go-notebook/actions/workflows/ci.yml)
+[![Go Report Card](https://goreportcard.com/badge/github.com/aldan9610/go-notebook)](https://goreportcard.com/report/github.com/aldan9610/go-notebook)
+
 Cuaderno de código al estilo de Jupyter/Colab que corre en tu propio servidor, escrito en Go. La diferencia principal es que **las celdas se ejecutan en paralelo**: cada celda elige su lenguaje y puedes lanzar varias a la vez sin esperar a que termine la anterior.
 
 ## Características
 
 - **Bash** (lenguaje por defecto), con salida en vivo pensada para la terminal: colores, líneas largas y actualización mientras el comando sigue corriendo.
-- **Python** y **JavaScript/TypeScript (bun)** con runtimes independientes, no los del sistema. Se descargan en el directorio de datos la primera vez que se usan (o al pulsar «Instalar» en la celda).
+- **Python** y **JavaScript/TypeScript (bun)** con runtimes independientes, no los del sistema. Se descargan en el directorio de datos la primera vez que se usan (o al pulsar «Instalar» en la celda); la descarga verifica la suma SHA-256 del archivo contra un valor fijado en el código, así que una versión nueva del runtime requiere actualizar `internal/runtimes/` a propósito.
 - **Terminal interactiva** en el navegador (PTY real sobre WebSocket, con xterm.js embebido) sobre el servidor donde corre la aplicación, con varias pestañas. Se abre con el botón «Terminal» o con <kbd>Ctrl</kbd>+<kbd>`</kbd>.
 - **tmux**: cada celda puede ejecutarse dentro de una sesión de tmux (casilla «tmux» en la celda), o todas por defecto con `-tmux`.
 - **Explorador de archivos del servidor**: navegar, crear carpetas, subir, ver, editar, renombrar o mover y borrar archivos de todo el sistema de archivos del servidor.
@@ -91,6 +94,12 @@ Con [Task](https://taskfile.dev):
 | `task release` | Archivos para Linux y Windows en `dist/`. |
 
 Los tests de integración (`go test ./integration/`) compilan el binario real, lo arrancan y lo prueban por HTTP.
+
+El CI (`.github/workflows/ci.yml`) ejecuta `go vet`, `golangci-lint` y los tests en Linux (amd64, arm64), macOS y Windows en cada push y pull request.
+
+## Licencia
+
+[MIT](LICENSE). Para contribuir, lee [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Estructura
 
