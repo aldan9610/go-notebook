@@ -1,13 +1,13 @@
-# Configuración de golangci-lint para go-notebook.
-# Linters activados: los estándar de calidad de código Go más errcheck
-# (ya incluido) y un conjunto pequeño de comprobaciones de estilo.
+# Configuración de golangci-lint (v2) para go-notebook.
+# Linters activados: los estándar de calidad de código Go (errcheck,
+# govet, ineffassign, staticcheck, unused) más misspell y revive.
+# vendor/ y web/ quedan fuera (el esquema v2 los excluye aquí).
 version: "2"
 
 run:
   timeout: 5m
 
 linters:
-  # default: errcheck, govet, ineffassign, staticcheck, unused
   enable:
     - misspell
     - revive
@@ -20,11 +20,11 @@ linters:
           arguments:
             - disableStutteringCheck
 
+  exclusions:
+    paths:
+      - vendor
+      - web
+
 issues:
-  # El vendor y el código generado no se lintan (golangci-lint los excluye
-  # por defecto; lo dejamos explícito por claridad).
-  exclude-dirs:
-    - vendor
-    - web
   max-issues-per-linter: 20
   max-same-issues: 5

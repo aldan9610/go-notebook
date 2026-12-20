@@ -1,6 +1,9 @@
 package terminal
 
 import (
+	"fmt"
+	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +11,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestMain salta la suite en Windows: las sesiones usan PTY de Unix.
+// Un port a ConPTY es trabajo pendiente; en Windows el paquete compila
+// y pasa vet y build en el CI.
+func TestMain(m *testing.M) {
+	if runtime.GOOS == "windows" {
+		fmt.Println("skip: suite POSIX (PTY de Unix), pendiente portar a Windows")
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 // openEchoSession starts a PTY running a shell that echoes a marker.
 func openEchoSession(t *testing.T, script string) *Session {

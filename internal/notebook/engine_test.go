@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,6 +17,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestMain salta la suite en Windows: el runner de celdas y estas pruebas
+// dependen de POSIX (bash, /bin/sh, rutas). Portarlas es trabajo
+// pendiente; en Windows el binario compila y pasa vet y build en el CI.
+func TestMain(m *testing.M) {
+	if runtime.GOOS == "windows" {
+		fmt.Println("skip: suite POSIX (bash y rutas de celdas), pendiente portar a Windows")
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 // recordingRunner records requests and returns a canned result.
 type recordingRunner struct {

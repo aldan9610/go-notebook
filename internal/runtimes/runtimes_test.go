@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +20,18 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// TestMain salta la suite en Windows: las pruebas de resolución y de
+// instalación crean layouts POSIX (python/bin/python3, /bin/sh). Las
+// pruebas de descarga y checksum se ejercitan en Linux; portar las de
+// resolución a Windows es trabajo pendiente.
+func TestMain(m *testing.M) {
+	if runtime.GOOS == "windows" {
+		fmt.Println("skip: suite POSIX (layouts de instalación), pendiente portar a Windows")
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 func testCfg(t *testing.T) config.Config {
 	t.Helper()

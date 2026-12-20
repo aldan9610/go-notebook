@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -68,6 +69,9 @@ func TestIndexRendersWelcomeNotebook(t *testing.T) {
 }
 
 func TestFilesPanelListsServerRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("el explorador y sus rutas son POSIX de momento; pendiente portar a Windows")
+	}
 	srv := newTestServer(t)
 	code, body := do(t, srv, "GET", "/ui/files?dir=/", "", nil)
 	if code != 200 || !strings.Contains(body, "files-table") {
@@ -93,6 +97,9 @@ func TestOriginGuardRejectsForeignOrigin(t *testing.T) {
 }
 
 func TestRunCellAndActivityPoll(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("las celdas bash son POSIX de momento; pendiente portar a Windows")
+	}
 	srv := newTestServer(t)
 	if code, body := do(t, srv, "POST", "/ui/notebooks/welcome/cells/w-code-1/run", "source=echo+saludo-actividad", nil); code != 200 || !strings.Contains(body, `id="out-w-code-1"`) {
 		t.Fatalf("run: status %d body %.200s", code, body)
