@@ -74,6 +74,13 @@ func NewProcessRunner(rt *runtimes.Manager) *ProcessRunner {
 // a cell starting a background service with `&`).
 const pipeWaitDelay = 2 * time.Second
 
+// drainGrace bounds how long Run waits, after the process exited, for the
+// reader goroutine to drain the pipe into out. Normally the drain finishes
+// in microseconds (EOF arrives as soon as the last writer dies). An
+// orphaned child holding the write end would block the reader forever, so
+// the wait is bounded and the pipe is closed to release the goroutine.
+const drainGrace = 500 * time.Millisecond
+
 // Run executes the request. Output (stdout+stderr merged) is written to
 // out as it is produced.
 func (p *ProcessRunner) Run(ctx context.Context, req RunRequest, out io.Writer) (int, error) {
@@ -124,7 +131,15 @@ func (p *ProcessRunner) Run(ctx context.Context, req RunRequest, out io.Writer) 
 	pw.Close()
 
 	var writeErr error
+	// The reader goroutine is the sole owner of pr (it closes the pipe
+	// when done), so Run never closes it out from under a pending read.
+	// copyDone makes Run wait until every byte has reached out: without
+	// it the final reads could be lost under load, and a quick re-run
+	// could even see stale bytes from the previous run.
+	copyDone := make(chan struct{})
 	go func() {
+		defer close(copyDone)
+		defer pr.Close()
 		buf := make([]byte, 32*1024)
 		for {
 			n, rerr := pr.Read(buf)
@@ -137,11 +152,22 @@ func (p *ProcessRunner) Run(ctx context.Context, req RunRequest, out io.Writer) 
 				break
 			}
 		}
-		pr.Close()
 	}()
 
 	waitErr := cmd.Wait()
-	pr.Close()
+	// Normal case: every writer is dead, the reader hit EOF and finishes
+	// in microseconds — wait so the caller sees the complete output (this
+	// was a real race: bytes read but not yet written to out were lost,
+	// and a quick re-run could even see stale bytes from the previous
+	// run). Orphan case: a background child still holds the write end, so
+	// the reader stays blocked in Read; after the grace period, close the
+	// pipe to release it (whatever the orphan writes later is dropped).
+	select {
+	case <-copyDone:
+	case <-time.After(drainGrace):
+		pr.Close()
+		<-copyDone
+	}
 	if errors.Is(waitErr, exec.ErrWaitDelay) {
 		// process exited fine; only orphaned children kept the pipe open
 		waitErr = nil
