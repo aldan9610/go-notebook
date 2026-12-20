@@ -18,6 +18,7 @@ type Session struct {
 	ID     string
 	ptmx   *os.File
 	cmd    *exec.Cmd
+	done   chan struct{}
 	mu     sync.Mutex
 	closed bool
 }
@@ -59,9 +60,16 @@ func (m *Manager) Start(shell, workDir string, cols, rows uint16) (*Session, err
 	m.mu.Lock()
 	m.nextID++
 	id := fmt.Sprintf("term-%d", m.nextID)
-	s := &Session{ID: id, ptmx: ptmx, cmd: cmd}
+	s := &Session{ID: id, ptmx: ptmx, cmd: cmd, done: make(chan struct{})}
 	m.sessions[id] = s
 	m.mu.Unlock()
+	// Reap the shell when it exits and signal every Wait caller. Session
+	// owners never call cmd.Wait themselves, so there is exactly one
+	// waiter (no concurrent Wait on exec.Cmd).
+	go func() {
+		_ = cmd.Wait()
+		close(s.done)
+	}()
 	return s, nil
 }
 
@@ -148,12 +156,22 @@ func (s *Session) kill() error {
 	if s.cmd.Process != nil {
 		_ = s.cmd.Process.Kill()
 	}
-	_ = s.cmd.Wait()
+	// The reaper goroutine started in Manager.Start owns cmd.Wait; kill
+	// just waits for it to observe the exit (the process was killed and
+	// the pty closed above).
+	<-s.done
 	return firstErr
 }
 
-// Wait blocks until the shell exits (returns its exit code).
-func (s *Session) Wait() error { return s.cmd.Wait() }
+// Wait blocks until the shell exits. It is safe to call concurrently
+// with kill/Close: kill is the single owner of the one cmd.Wait that
+// reaps the process; Wait observes completion through the done channel.
+func (s *Session) Wait() error {
+	s.mu.Lock()
+	<-s.done
+	s.mu.Unlock()
+	return nil
+}
 
 // Drain copies PTY output to w until EOF or readErr, cleaning partial
 // UTF-8 sequences at chunk boundaries.
@@ -164,12 +182,24 @@ func (s *Session) Drain(w io.Writer) error {
 		n, err := s.ptmx.Read(buf)
 		if n > 0 {
 			data := append(carry, buf[:n]...)
-			// keep an incomplete trailing rune for the next read
-			complete := data
-			for len(complete) > 0 && !utf8.Valid(complete) {
-				complete = complete[:len(complete)-1]
+			// keep an incomplete trailing rune for the next read: at most
+			// utf8.UTFMax-1 bytes can be a partial rune prefix, and only
+			// when the last byte is a rune start / continuation cut short.
+			// Bytes invalid in the middle (binary noise, latin-1 logs)
+			// pass through sanitized instead of poisoning the carry.
+			cut := len(data)
+			for back := 1; back <= utf8.UTFMax-1 && cut-back >= 0; back++ {
+				if b := data[cut-back]; b < 0x80 || b >= 0xC0 {
+					// ASCII or a leading byte: a rune starting here must
+					// fit in the remaining back bytes
+					if r, size := utf8.DecodeRune(data[cut-back:]); r == utf8.RuneError && size <= back {
+						cut = cut - back
+					}
+					break
+				}
 			}
-			carry = append([]byte(nil), data[len(complete):]...)
+			complete := sanitize(data[:cut])
+			carry = append(carry[:0], data[cut:]...)
 			if _, werr := w.Write(complete); werr != nil {
 				return werr
 			}
@@ -178,4 +208,23 @@ func (s *Session) Drain(w io.Writer) error {
 			return err
 		}
 	}
+}
+
+// sanitize replaces invalid UTF-8 bytes with the replacement character
+// so one bad byte mid-stream cannot wedge the stream.
+func sanitize(b []byte) []byte {
+	if utf8.Valid(b) {
+		return b
+	}
+	out := make([]byte, 0, len(b)+3)
+	for i := 0; i < len(b); {
+		if r, size := utf8.DecodeRune(b[i:]); r != utf8.RuneError || size > 1 {
+			out = append(out, b[i:i+size]...)
+			i += size
+			continue
+		}
+		out = append(out, []byte("�")...)
+		i++
+	}
+	return out
 }
