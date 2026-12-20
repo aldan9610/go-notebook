@@ -11,6 +11,8 @@
   const saveTimers = new Map(); // cell id -> timeout of the pending auto-save
   const terms = new Map(); // terminal id -> {term, fit, ws, host}
   let termSeq = 0;
+  // server-side cap on concurrent shells (see maxTerminals in the backend)
+  const maxTermTabs = 12;
   let selectedId = null;
 
   const $ = (sel, root) => (root || document).querySelector(sel);
@@ -80,7 +82,10 @@
     clearTimeout(saveTimers.get(id));
     saveTimers.set(
       id,
-      setTimeout(() => saveTimers.delete(id) || saveSource(id), 600),
+      setTimeout(() => {
+        saveTimers.delete(id);
+        saveSource(id);
+      }, 600),
     );
   }
 
@@ -163,7 +168,10 @@
   }
 
   function insertCell(kind, opts) {
-    const values = Object.assign({ kind: kind, language: 'bash' }, opts || {});
+    // Only send a language when the caller explicitly chose one: the
+    // server inherits the language of the neighbour cell otherwise
+    // (Object.assign below used to pin 'bash' and defeat it).
+    const values = Object.assign({ kind: kind }, opts || {});
     htmx.ajax('POST', '/ui/notebooks/' + notebookID() + '/cells', {
       swap: 'none',
       values: values,
@@ -280,12 +288,27 @@
   // completes it, the way Jupyter does.
   let mArmedUntil = 0;
 
+  // Alpine loads after this script: shortcuts touching its store must not
+  // throw (and swallow the event) before that.
+  function uiStore() {
+    return window.Alpine && Alpine.store('ui');
+  }
+
   document.addEventListener(
     'keydown',
     (ev) => {
-      if (inTerminal()) return;
+      // Ctrl+` toggles the terminal drawer even while it has focus: the
+      // drawer itself advertises that shortcut, and the early return here
+      // used to make it dead exactly when typing in the terminal.
       const mod = ev.ctrlKey || ev.metaKey;
       const key = (ev.key || '').toLowerCase();
+      if (mod && key === '`' && !inTerminal()) {
+        ev.preventDefault();
+        const ui = uiStore();
+        if (ui) ui.term.toggle();
+        return;
+      }
+      if (inTerminal()) return;
       const tag = (ev.target.tagName || '').toLowerCase();
       const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
 
@@ -318,18 +341,25 @@
         flushSaves().then(() => toast('Cuaderno guardado'));
         return;
       }
-      if (mod && ev.key === '`') {
-        ev.preventDefault();
-        Alpine.store('ui').term.toggle();
-        return;
-      }
       if (ev.key === 'Escape') {
-        Alpine.store('ui').modal = false;
-        Alpine.store('ui').newNotebook = false;
+        const ui = uiStore();
+        if (ui) {
+          ui.modal = false;
+          ui.newNotebook = false;
+        }
       }
     },
     true,
   );
+
+  // Pending edits are flushed when the page is hidden or closed: the last
+  // <600ms of typing never survives a reload otherwise.
+  window.addEventListener('beforeunload', () => {
+    flushSaves();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushSaves();
+  });
 
   // ------------------------------------------------------------------
   // HTMX hooks
@@ -402,6 +432,26 @@
   document.body.addEventListener('htmx:afterSwap', (ev) => enhance(ev.target));
   document.body.addEventListener('htmx:oobAfterSwap', (ev) => enhance(ev.target));
 
+  // htmx removed cell nodes (delete cell): their CodeMirror instances
+  // held detached DOM, listeners and history forever in the editors map.
+  function cleanupCellEditors() {
+    Array.from(editors.keys()).forEach((id) => {
+      if (!sectionOf(id)) {
+        const cm = editors.get(id);
+        if (cm) cm.toTextArea(); // restores the textarea and frees CM
+        editors.delete(id);
+        clearTimeout(saveTimers.get(id));
+        saveTimers.delete(id);
+        if (selectedId === id) selectedId = null;
+      }
+    });
+  }
+  document.body.addEventListener('htmx:oobAfterSwap', cleanupCellEditors);
+  document.body.addEventListener('htmx:afterSwap', (ev) => {
+    // a swap that deleted cells (hx-delete on a cell section) settles here
+    setTimeout(cleanupCellEditors, 0);
+  });
+
   document.body.addEventListener('htmx:responseError', (ev) => {
     const xhr = ev.detail.xhr;
     toast((xhr.responseText || 'Error ' + xhr.status).trim().slice(0, 200), true);
@@ -468,6 +518,16 @@
     if (!hosts) return;
     const ui = Alpine.store('ui').term;
     const id = attach || 'term-' + ++termSeq;
+    let ws;
+    try {
+      // Connect first: a failed upgrade must not leave an orphan host div
+      // (and its xterm) in the drawer.
+      ws = new WebSocket(wsURL(attach ? 'id=' + encodeURIComponent(attach) : 'cols=80&rows=24'));
+    } catch (err) {
+      toast('No se pudo abrir la terminal: ' + err.message, true);
+      return;
+    }
+    ws.binaryType = 'arraybuffer';
     const host = document.createElement('div');
     host.className = 'term-host';
     host.id = 'term-host-' + id;
@@ -482,14 +542,6 @@
     const fit = new FitAddon.FitAddon();
     term.loadAddon(fit);
     term.open(host);
-    let ws;
-    try {
-      ws = new WebSocket(wsURL(attach ? 'id=' + encodeURIComponent(attach) : 'cols=' + term.cols + '&rows=' + term.rows));
-    } catch (err) {
-      term.writeln('\x1b[31mNo se pudo abrir la terminal: ' + err.message + '\x1b[0m');
-      return;
-    }
-    ws.binaryType = 'arraybuffer';
     const send = (obj) => {
       if (ws.readyState === 1) ws.send(JSON.stringify(obj));
     };
@@ -518,6 +570,11 @@
         return;
       }
       term.write(new Uint8Array(ev.data));
+    };
+    ws.onerror = () => {
+      // the drawer stays usable: the tab is marked dead instead of
+      // silently discarding keystrokes on a broken connection
+      term.writeln('\r\n\x1b[31m[error de conexión]\x1b[0m');
     };
     ws.onclose = () => {
       const t = terms.get(id);
@@ -663,6 +720,17 @@
     // Alpine (loaded after app.js) has already started and dispatched
     // alpine:init; start it here only if that build deferred the start.
     if (window.Alpine && !window.__alpineInited) Alpine.start();
+    // Terminal sessions outlive the websocket that opened them: reattach
+    // to whatever the server still holds so a reload does not orphan
+    // shells the user left running.
+    fetch('/api/terminal')
+      .then((r) => (r.ok ? r.json() : []))
+      .then((ids) => {
+        if (Array.isArray(ids) && ids.length) {
+          ids.slice(0, maxTermTabs).forEach((id) => createTerminal(id));
+        }
+      })
+      .catch(() => {});
   });
 
   // click on a cell selects it (the gutter/menu buttons keep their own actions)

@@ -55,6 +55,7 @@ Ejemplos:
 | `-zrok-token` | `NB_ZROK_TOKEN` | — | Token de cuenta de zrok usado para habilitar el entorno. |
 | `-zrok-root` | `NB_ZROK_ROOT` | `~/.zrok2` | Directorio del entorno de zrok. |
 | `-auto-download` | `NB_AUTO_DL` | `off` | Descargar sin preguntar los runtimes de Python y bun que falten. |
+| `-auth-token` | `NB_AUTH_TOKEN` | — | Exige este token en cada petición (cabecera `Authorization: Bearer …`, cabecera `NB-Token` o parámetro `?token=`). |
 
 Otras variables: `NB_SHELL` (shell de las celdas Bash y de la terminal), `NB_PYTHON_ROOT` y `NB_BUN_ROOT` (dónde se instalan los runtimes independientes).
 
@@ -69,7 +70,7 @@ Otras variables: `NB_SHELL` (shell de las celdas Bash y de la terminal), `NB_PYT
 
 ## Seguridad
 
-Las celdas, la terminal y el explorador de archivos trabajan con los permisos del usuario que ejecuta la aplicación. La interfaz no tiene inicio de sesión: si escuchas en otra dirección que `127.0.0.1`, o compartes la interfaz con zrok en modo público, cualquiera que llegue a ella puede ejecutar comandos en el servidor. Usa `-share private` o `-files-root` para reducir el alcance.
+Las celdas, la terminal y el explorador de archivos trabajan con los permisos del usuario que ejecuta la aplicación. La interfaz no tiene inicio de sesión: si escuchas en otra dirección que `127.0.0.1`, o compartes la interfaz con zrok en modo público, el servidor exige que configures `-auth-token` (o `NB_AUTH_TOKEN`) y rechaza arrancar sin él — con el token configurado, toda petición debe llevarlo (`Authorization: Bearer …`, cabecera `NB-Token` o `?token=`). Aun así usa `-share private` o `-files-root` para reducir el alcance.
 
 ## Compilación
 

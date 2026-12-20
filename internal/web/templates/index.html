@@ -126,7 +126,7 @@ try { var t = localStorage.getItem('nb-theme'); if (t === 'dark' || t === 'light
 <div class="modal-box modal-small">
 <h3 class="modal-title">Nuevo cuaderno</h3>
 <form hx-post="/ui/notebooks" hx-swap="none">
-<input id="nb-new-name" class="input input-bordered input-sm mt-2" type="text" name="name" placeholder="Nombre del cuaderno" required>
+<input id="nb-new-name" class="input input-bordered input-sm mt-2" type="text" name="name" placeholder="Nombre del cuaderno" required x-effect="if ($store.ui.newNotebook) $el.focus()">
 <div class="modal-actions">
 <button class="btn btn-sm btn-primary" type="submit">Crear</button>
 <button class="btn btn-sm btn-ghost" type="button" @click="$store.ui.newNotebook = false">Cancelar</button>
