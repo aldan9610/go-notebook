@@ -5,6 +5,8 @@ package tmuxsrv
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -51,21 +53,49 @@ func NewRunner(socketDir string, rt *runtimes.Manager) *Runner {
 	return &Runner{SocketDir: socketDir, Runtimes: rt}
 }
 
+// safeToken returns s reduced to [a-z0-9-]: anything else collapses to
+// "-". Payload file names and session names are built from it, so a
+// hostile cell/notebook id (notebook JSON is editable through the file
+// explorer) can neither traverse directories ("../"), break out of a
+// single-quoted shell string ("'") nor smuggle tmux target syntax (":").
+func safeToken(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, ch := range s {
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= '0' && ch <= '9', ch >= 'A' && ch <= 'Z':
+			b.WriteRune(ch)
+		default:
+			b.WriteByte('-')
+		}
+	}
+	return b.String()
+}
+
+// quoteSingle single-quotes s for a POSIX shell, escaping embedded
+// single quotes with '\'' so the value can never break out of the
+// quoting.
+func quoteSingle(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // SessionName returns the deterministic session name for a cell.
 func SessionName(notebookID, cellID string) string {
-	clean := func(s string) string {
-		s = strings.ToLower(s)
-		for _, ch := range []string{"_", ".", ":", " "} {
-			s = strings.ReplaceAll(s, ch, "-")
-		}
-		return s
-	}
-	name := fmt.Sprintf("nb-%s-%s", clean(notebookID), clean(cellID))
-	if len(name) > 45 { // tmux caps session names
-		name = name[:45]
+	name := fmt.Sprintf("nb-%s-%s", safeToken(notebookID), safeToken(cellID))
+	// tmux caps session names at 45 chars; fold the tails into a short
+	// digest so two distinct ids never collide on the truncation
+	// (a collision made Run's kill-session destroy a concurrent cell run).
+	if len(name) > 45 {
+		sum := sha256.Sum256([]byte(notebookID + "/" + cellID))
+		name = fmt.Sprintf("nb-%s-%s", name[:29], hex.EncodeToString(sum[:6]))
 	}
 	return name
 }
+
+// capture history-limit of the run sessions: capture-pane only returns
+// what tmux kept in memory, so a session with the default 2000 lines
+// silently loses the beginning of long outputs.
+const sessionHistoryLimit = 100000
 
 // Run implements notebook.Runner using tmux.
 func (r *Runner) Run(ctx context.Context, req notebook.RunRequest, out io.Writer) (int, error) {
@@ -97,14 +127,22 @@ func (r *Runner) Run(ctx context.Context, req notebook.RunRequest, out io.Writer
 	// kill leftovers from a previous run of the same cell
 	_ = r.direct(socket, "kill-session", "-t", session)
 
+	// A dedicated server per socket would be cleaner, but the shared
+	// socket keeps parity with the direct() calls; raise the session
+	// history instead so long cell outputs are not truncated.
+	_ = r.direct(socket, "set", "-g", "history-limit",
+		fmt.Sprintf("%d", sessionHistoryLimit))
+
 	w := &execWriter{socket: socket, binary: r.Binary}
 	sess := gomux.NewSessionAttr(gomux.SessionAttr{Name: session, Directory: workDir}, w)
 	window := sess.AddWindow("cell")
 	if err := w.Err(); err != nil {
 		return -1, fmt.Errorf("create tmux session %s: %w", session, err)
 	}
-	// run the script file in the pane (short command: no quoting hazards)
-	window.Pane(0).Exec(fmt.Sprintf("sh '%s'", scriptFile))
+	// run the script file in the pane. The path carries only safe
+	// characters, and quoteSingle guarantees the quoting cannot be
+	// broken even if a future change widens the character set.
+	window.Pane(0).Exec("sh " + quoteSingle(scriptFile))
 	if err := w.Err(); err != nil {
 		return -1, fmt.Errorf("send to pane: %w", err)
 	}
@@ -161,7 +199,12 @@ func ParseCapture(text string) (body string, code int, done bool) {
 	}
 	body = rest[:j]
 	body = strings.TrimPrefix(body, "\n")
-	_, _ = fmt.Sscanf(rest[j:], endMarker+"%d", &code)
+	// A missing/parse-failed digit used to leave code at its zero value,
+	// reporting a failed or interrupted cell as success.
+	code = -1
+	if n, err := fmt.Sscanf(rest[j:], endMarker+"%d", &code); n != 1 || err != nil {
+		code = -1
+	}
 	return body, code, true
 }
 
@@ -169,6 +212,11 @@ func ParseCapture(text string) (body string, code int, done bool) {
 // python/bun). It returns the script path and (when used) the source path.
 func writePayloads(req notebook.RunRequest, workDir string) (string, string, error) {
 	srcFile := ""
+	// Payload file names are derived from the cell id, which must not
+	// traverse out of workDir: sanitize it the same way session names
+	// are (a hostile id in a hand-edited notebook JSON would otherwise
+	// write or execute files outside the work dir).
+	cellTok := safeToken(req.CellID)
 	var b strings.Builder
 	b.WriteString("printf '" + startMarker + "\\n'\n")
 	switch req.Language {
@@ -192,22 +240,22 @@ func writePayloads(req notebook.RunRequest, workDir string) (string, string, err
 		case notebook.LangBun:
 			ext = "js"
 		}
-		srcFile = filepath.Join(workDir, fmt.Sprintf(".nb-src-%s.%s", req.CellID, ext))
+		srcFile = filepath.Join(workDir, fmt.Sprintf(".nb-src-%s.%s", cellTok, ext))
 		if err := os.WriteFile(srcFile, []byte(req.Source), 0o644); err != nil {
 			return "", "", err
 		}
 		quoted := make([]string, 0, len(argv)+1)
 		for _, a := range argv {
-			quoted = append(quoted, "'"+a+"'")
+			quoted = append(quoted, quoteSingle(a))
 		}
-		quoted = append(quoted, "'"+srcFile+"'")
+		quoted = append(quoted, quoteSingle(srcFile))
 		b.WriteString(strings.Join(quoted, " "))
 		b.WriteString("\n")
 		b.WriteString("ec=$?\n")
 	}
 	b.WriteString("printf '" + endMarker + "%d\\n' \"$ec\"\n")
 
-	scriptFile := filepath.Join(workDir, fmt.Sprintf(".nb-run-%s.sh", req.CellID))
+	scriptFile := filepath.Join(workDir, fmt.Sprintf(".nb-run-%s.sh", cellTok))
 	if err := os.WriteFile(scriptFile, []byte(b.String()), 0o755); err != nil {
 		return "", "", err
 	}
@@ -251,13 +299,49 @@ func (w *execWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// tmuxArgs splits one gomux "tmux ..." line into arguments. It handles
+// single-quoted and double-quoted segments so arguments containing
+// spaces or shell metacharacters reach tmux as one argv element, never
+// through a shell.
+func tmuxArgs(line string) []string {
+	var args []string
+	var cur strings.Builder
+	var quote byte
+	flush := func() {
+		if cur.Len() > 0 {
+			args = append(args, cur.String())
+			cur.Reset()
+		}
+	}
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		switch {
+		case quote != 0 && ch == quote:
+			quote = 0
+		case quote == 0 && (ch == '\'' || ch == '"'):
+			quote = ch
+		case quote == 0 && (ch == ' ' || ch == '\t'):
+			flush()
+		default:
+			cur.WriteByte(ch)
+		}
+	}
+	flush()
+	return args
+}
+
 func (w *execWriter) runLocked(line string) {
 	bin := w.binary
 	if bin == "" {
 		bin = "tmux"
 	}
-	full := bin + " -S " + w.socket + " " + strings.TrimPrefix(line, "tmux ")
-	cmd := exec.Command("sh", "-c", full)
+	// Run tmux with an argv (no sh -c): the socket path and any argument
+	// with spaces or metacharacters must never be re-parsed by a shell.
+	args := tmuxArgs(strings.TrimPrefix(line, "tmux "))
+	if len(args) == 0 {
+		return
+	}
+	cmd := exec.Command(bin, append([]string{"-S", w.socket}, args...)...)
 	out, err := cmd.CombinedOutput()
 	if err != nil && w.firstErr == nil {
 		w.firstErr = fmt.Errorf("%s: %w: %s", line, err, bytes.TrimSpace(out))
