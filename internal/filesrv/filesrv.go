@@ -337,7 +337,11 @@ func (s *Service) Stat(p string) (*Entry, error) {
 }
 
 // Read loads a file for preview: text files are decoded, binary files are
-// described. Files larger than MaxReadBytes are never loaded.
+// described. Files larger than MaxReadBytes are never loaded. Non-regular
+// files (FIFOs, devices, sockets) are refused outright: they stat with
+// size 0, so the size gate below never stops them and reading one either
+// blocks forever (a FIFO waits for a writer) or loops unboundedly
+// (/dev/zero) until the server OOMs.
 func (s *Service) Read(p string) (*FileContent, error) {
 	abs, err := s.resolve(p)
 	if err != nil {
@@ -352,6 +356,9 @@ func (s *Service) Read(p string) (*FileContent, error) {
 	}
 	if fi.IsDir() {
 		return nil, fmt.Errorf("%s es un directorio", abs)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s no es un archivo regular", abs)
 	}
 	fc := &FileContent{Path: abs, Name: filepath.Base(abs), Size: fi.Size(), ModTime: fi.ModTime()}
 	if fi.Size() > MaxReadBytes {
@@ -474,16 +481,30 @@ func (s *Service) Write(p string, data []byte, createDirs bool) error {
 }
 
 func writeFile(path string, data []byte, mode os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+	// Write through a temp file next to the target and rename it into
+	// place: a failure midway (disk full, quota) must never destroy the
+	// previous contents, which the old O_TRUNC + os.Remove-on-error path
+	// did (remove left no file at all).
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".nbwrite-*")
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		os.Remove(path)
+	name := tmp.Name()
+	defer func() {
+		_ = os.Remove(name) // no-op when the rename succeeded
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
 		return err
 	}
-	return f.Close()
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
 }
 
 // Mkdir creates a directory with its parents.
