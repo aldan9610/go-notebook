@@ -257,27 +257,20 @@ var bunChecksums = map[string]string{
 // bunDownloadURL returns the URL of a bun standalone zipball for the
 // current platform.
 func bunDownloadURL() string {
-	os := runtime.GOOS
-	arch := runtime.GOARCH
-	if arch == "amd64" {
-		arch = "x64"
-	}
-	if os == "darwin" && runtime.GOARCH == "arm64" {
-		// Keep the aarch64 spelling bun uses for its darwin arm64 asset.
-		arch = "aarch64"
-	}
-	return fmt.Sprintf("https://github.com/oven-sh/bun/releases/download/%s/bun-%s-%s.zip", bunVersion, os, arch)
+	return fmt.Sprintf("https://github.com/oven-sh/bun/releases/download/%s/%s", bunVersion, bunAssetName())
 }
 
 // bunAssetName returns the file name of the bun archive for the current
-// platform, matching the keys of bunChecksums.
+// platform, matching the keys of bunChecksums. bun names its assets with
+// x64/aarch64 on every OS (bun-linux-aarch64.zip, bun-darwin-aarch64.zip,
+// ...), not with Go's arm64 spelling.
 func bunAssetName() string {
 	os := runtime.GOOS
 	arch := runtime.GOARCH
 	if arch == "amd64" {
 		arch = "x64"
 	}
-	if os == "darwin" && runtime.GOARCH == "arm64" {
+	if arch == "arm64" {
 		arch = "aarch64"
 	}
 	return fmt.Sprintf("bun-%s-%s.zip", os, arch)
@@ -378,6 +371,9 @@ func (m *Manager) download(lang, url, dest, wantHash string) error {
 	if !strings.EqualFold(got, wantHash) {
 		// A checksum mismatch means the archive must not be extracted:
 		// remove it so a later retry does not consume a known-bad file.
+		// The handle must be closed first — on Windows an open file
+		// cannot be unlinked.
+		f.Close()
 		os.Remove(dest)
 		return fmt.Errorf("checksum mismatch for %s: got %s, want %s", url, got, wantHash)
 	}

@@ -413,6 +413,22 @@ func (e *Engine) StopAll(notebookID string) int {
 	for _, h := range handles {
 		h.Cancel()
 	}
+	// Wait (bounded) for the run goroutines: h.Done closes only after the
+	// completion callback fired, so a caller that frees resources right
+	// after StopAll (server shutdown removing the data dir, tests deleting
+	// a temp dir) no longer races with the final notebook save.
+	const drainTimeout = 5 * time.Second
+	deadline := time.Now().Add(drainTimeout)
+	for _, h := range handles {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		select {
+		case <-h.Done:
+		case <-time.After(remaining):
+		}
+	}
 	return len(handles)
 }
 
