@@ -53,6 +53,12 @@ type Config struct {
 	// FilesRoot jails the file explorer to one directory. Empty means the
 	// whole filesystem of the server (the default).
 	FilesRoot string
+
+	// AuthToken, when set, requires every request to carry it (Bearer
+	// token, ?token= query parameter or NB-Token header). Without it the
+	// server only binds to loopback; binding elsewhere or sharing the UI
+	// without a token is refused.
+	AuthToken string
 }
 
 // FromEnv builds a Config from environment variables, applying defaults.
@@ -73,6 +79,7 @@ func FromEnv() *Config {
 		ZrokRoot:     getEnv("NB_ZROK_ROOT", ""),
 		WorkDir:      getEnv("NB_WORK_DIR", ""),
 		FilesRoot:    getEnv("NB_FILES_ROOT", ""),
+		AuthToken:   firstNonEmpty(os.Getenv("NB_AUTH_TOKEN"), os.Getenv("NB_TOKEN")),
 	}
 	if c.PythonRoot == "" {
 		c.PythonRoot = filepath.Join(c.DataDir, "python")
@@ -111,7 +118,35 @@ func (c *Config) Validate() error {
 	if c.ShareMode != "off" && c.ZrokToken == "" {
 		return fmt.Errorf("NB_ZROK_TOKEN is required when share mode is %q", c.ShareMode)
 	}
+	if c.ShareMode == "public" && c.AuthToken == "" {
+		// Sharing the app with no credentials hands full control of the
+		// server (cells, terminals, the whole filesystem) to the network.
+		return fmt.Errorf("NB_AUTH_TOKEN is required when share mode is public (the UI is otherwise unprotected)")
+	}
+	if c.AuthToken == "" && !isLoopbackHost(c.Host) {
+		// Same reasoning for a direct non-loopback bind.
+		return fmt.Errorf("NB_AUTH_TOKEN is required when binding %s (refusing to expose an unprotected server)", c.Host)
+	}
 	return nil
+}
+
+// isLoopbackHost reports whether the bind address only serves the local
+// machine.
+func isLoopbackHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "", "localhost", "127.0.0.1", "::1", "[::1]":
+		return true
+	}
+	return false
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // HTTPAddr returns the listen address.

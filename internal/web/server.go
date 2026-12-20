@@ -7,6 +7,7 @@ package web
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"embed"
 	"encoding/hex"
 	"errors"
@@ -142,6 +143,12 @@ func (s *Server) persist(nb *notebook.Notebook) {
 
 // Shutdown stops cell executions, terminals and zrok shares.
 func (s *Server) Shutdown() {
+	// Sequential run-all jobs first: without cancelling them, the loop
+	// below stopped the currently running cell and the job happily
+	// started the next one during shutdown.
+	for _, nb := range s.registry.List() {
+		s.cancelSequential(nb.ID())
+	}
 	for _, nb := range s.registry.List() {
 		s.engine.StopAll(nb.ID())
 	}
@@ -173,6 +180,11 @@ func (s *Server) Setup() *fiber.App {
 	s.app = app
 
 	app.Use(s.originGuard)
+	// Auth guard: when a token is configured every request must carry it
+	// (Authorization: Bearer, NB-Token header or ?token= query parameter,
+	// for pages the browser opens directly). Without it the app hands
+	// cells, terminals and the whole filesystem to whoever can connect.
+	app.Use(s.authGuard)
 	app.Hooks().OnPreShutdown(func() error {
 		s.Shutdown()
 		return nil
@@ -180,6 +192,15 @@ func (s *Server) Setup() *fiber.App {
 
 	app.Get("/healthz", func(c fiber.Ctx) error { return c.SendString("ok") })
 	app.Get("/static/*", s.serveStatic)
+
+	// Every asset and the websocket are same-origin; the CSP is
+	// defense-in-depth behind DOMPurify for any injected markup.
+	app.Use(func(c fiber.Ctx) error {
+		c.Set(fiber.HeaderContentSecurityPolicy,
+			"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "+
+				"script-src 'self'; connect-src 'self' ws: wss:; frame-ancestors 'none'")
+		return c.Next()
+	})
 
 	app.Get("/", s.index)
 	app.Get("/n/:id", s.index)
@@ -275,6 +296,25 @@ func (s *Server) errorHandler(c fiber.Ctx, err error) error {
 		return c.Status(code).JSON(fiber.Map{"error": msg})
 	}
 	return c.Status(code).SendString(msg)
+}
+
+// authGuard enforces the configured token (no-op when none is set).
+func (s *Server) authGuard(c fiber.Ctx) error {
+	if s.cfg.AuthToken == "" {
+		return c.Next()
+	}
+	token := c.Get(fiber.HeaderAuthorization)
+	token = strings.TrimPrefix(token, "Bearer ")
+	if token == "" {
+		token = c.Get("NB-Token")
+	}
+	if token == "" {
+		token = c.Query("token")
+	}
+	if subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.AuthToken)) == 1 {
+		return c.Next()
+	}
+	return fiber.NewError(fiber.StatusUnauthorized, "token de autenticación inválido o ausente (NB-Token)")
 }
 
 // originGuard rejects state-changing requests whose Origin is a different

@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	fasthttpws "github.com/fasthttp/websocket"
 	"github.com/gofiber/fiber/v3"
@@ -154,7 +155,22 @@ func (s *Server) serveTerminalWS(conn *fasthttpws.Conn, id string, cols, rows ui
 		return
 	}
 
-	go pumpTerminal(s, conn, sess)
+	// fasthttpws connections are not safe for concurrent writers, and
+	// pumpTerminal streams binary frames while this loop emits control
+	// messages: serialize every write through one mutex.
+	var wmu sync.Mutex
+	writeJSON := func(ctl wsControl) {
+		wmu.Lock()
+		defer wmu.Unlock()
+		_ = conn.WriteJSON(ctl)
+	}
+	writeBinary := func(b []byte) error {
+		wmu.Lock()
+		defer wmu.Unlock()
+		return conn.WriteMessage(fasthttpws.BinaryMessage, b)
+	}
+
+	go pumpTerminal(s, writeBinary, writeJSON, sess)
 
 	for {
 		mt, msg, err := conn.ReadMessage()
@@ -167,7 +183,7 @@ func (s *Server) serveTerminalWS(conn *fasthttpws.Conn, id string, cols, rows ui
 			// raw keystrokes
 			if _, err := sess.Write(msg); err != nil {
 				_ = s.terms.Close(sess.ID)
-				_ = conn.WriteJSON(wsControl{Type: "exit"})
+				writeJSON(wsControl{Type: "exit"})
 				return
 			}
 		case fasthttpws.TextMessage:
@@ -181,7 +197,7 @@ func (s *Server) serveTerminalWS(conn *fasthttpws.Conn, id string, cols, rows ui
 				_ = sess.Resize(c, r)
 			case "close":
 				_ = s.terms.Close(sess.ID)
-				_ = conn.WriteJSON(wsControl{Type: "exit"})
+				writeJSON(wsControl{Type: "exit"})
 				return
 			}
 		}
@@ -191,18 +207,18 @@ func (s *Server) serveTerminalWS(conn *fasthttpws.Conn, id string, cols, rows ui
 // pumpTerminal copies PTY output to the websocket until the shell exits
 // or the connection breaks. When the shell exits the session is removed;
 // when only the connection breaks the session survives for a reattach.
-func pumpTerminal(s *Server, conn *fasthttpws.Conn, sess *terminal.Session) {
+func pumpTerminal(s *Server, writeBinary func([]byte) error, writeJSON func(wsControl), sess *terminal.Session) {
 	buf := make([]byte, 8192)
 	for {
 		n, err := sess.Read(buf)
 		if n > 0 {
-			if werr := conn.WriteMessage(fasthttpws.BinaryMessage, buf[:n]); werr != nil {
+			if werr := writeBinary(buf[:n]); werr != nil {
 				return
 			}
 		}
 		if err != nil {
 			_ = s.terms.Close(sess.ID)
-			_ = conn.WriteJSON(wsControl{Type: "exit"})
+			writeJSON(wsControl{Type: "exit"})
 			return
 		}
 	}

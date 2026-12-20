@@ -58,8 +58,31 @@ func TestValidateShareModeRequiresToken(t *testing.T) {
 		t.Error("expected error when share mode public without token")
 	}
 	c.ZrokToken = "tok"
+	// sharing publicly still needs an auth token: without it the UI
+	// (cells, terminals, the whole filesystem) is handed to the network
+	if err := c.Validate(); err == nil {
+		t.Error("expected error when share mode public without auth token")
+	}
+	c.AuthToken = "sekret"
 	if err := c.Validate(); err != nil {
 		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestValidateNonLoopbackRequiresAuth(t *testing.T) {
+	c := &Config{ShareMode: "off", Port: 1000, Host: "0.0.0.0"}
+	if err := c.Validate(); err == nil {
+		t.Error("expected error when binding non-loopback without auth token")
+	}
+	c.AuthToken = "sekret"
+	if err := c.Validate(); err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+	// loopback binds stay open without a token (local-only use)
+	c.Host = "127.0.0.1"
+	c.AuthToken = ""
+	if err := c.Validate(); err != nil {
+		t.Errorf("unexpected error for loopback bind: %v", err)
 	}
 }
 

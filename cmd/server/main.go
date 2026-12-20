@@ -32,6 +32,11 @@ var (
 	tokenFlag     = flag.String("zrok-token", "", "zrok account token used to enable the environment (env NB_ZROK_TOKEN)")
 	zrokRootFlag  = flag.String("zrok-root", "", "zrok environment directory (env NB_ZROK_ROOT, default ~/.zrok2)")
 	autoStoreFlag = flag.Bool("auto-download", false, "download missing python/bun runtimes automatically (env NB_AUTO_DL)")
+
+	// security: require a token on every request (mandatory when the
+	// server is reachable from beyond this machine, e.g. -host 0.0.0.0
+	// or -share public)
+	authFlag = flag.String("auth-token", "", "require this token on every request (env NB_AUTH_TOKEN)")
 )
 
 func main() {
@@ -134,5 +139,8 @@ func applyFlags(cfg *config.Config) {
 	}
 	if *autoStoreFlag {
 		cfg.AutoDownload = true
+	}
+	if *authFlag != "" {
+		cfg.AuthToken = *authFlag
 	}
 }
