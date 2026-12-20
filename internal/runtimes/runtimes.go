@@ -341,24 +341,39 @@ func extractTarGzMoveSingleRoot(archive, dest, subdir string) error {
 	if err != nil {
 		return err
 	}
-	// extract into staging dir
-	stage := filepath.Join(dest, ".stage")
-	if err := os.MkdirAll(stage, 0o755); err != nil {
+	// extract into a per-attempt staging dir: a previous failed install
+	// used to leave .stage behind and the next attempt extracted on top
+	// of the partial remains.
+	stage, err := os.MkdirTemp(dest, ".stage-*")
+	if err != nil {
 		return err
 	}
+	// whatever happens, staging never survives the call
+	defer os.RemoveAll(stage)
 	if err := extractTarGzTo(archive, stage); err != nil {
 		return err
 	}
 	final := filepath.Join(dest, subdir)
-	// remove any previous final
-	if err := os.RemoveAll(final); err != nil {
+	old := final + ".old"
+	// Move the previous final aside first: the old code did RemoveAll
+	// before the rename, so a failed rename destroyed the working
+	// runtime for good. With the aside-and-swap below, the previous
+	// install survives every failure path.
+	if err := os.RemoveAll(old); err != nil {
 		return err
+	}
+	if _, err := os.Lstat(final); err == nil {
+		if err := os.Rename(final, old); err != nil {
+			return err
+		}
 	}
 	if err := os.Rename(filepath.Join(stage, top), final); err != nil {
+		if _, lerr := os.Lstat(old); lerr == nil {
+			_ = os.Rename(old, final) // restore the previous install
+		}
 		return err
 	}
-	os.RemoveAll(stage)
-	return nil
+	return os.RemoveAll(old)
 }
 
 // tarGzTopLevel returns the single top-level directory of an archive
@@ -450,7 +465,14 @@ func extractTarGzTo(archive, dir string) error {
 
 func writeFileFromTar(target string, tr *tar.Reader, hdr *tar.Header) error {
 	if hdr.Typeflag == tar.TypeSymlink {
-		return os.Symlink(hdr.Linkname, target)
+		// A tar can carry a symlink whose linkname is absolute or escapes
+		// the extraction dir; later entries written through that link land
+		// anywhere on the filesystem. Only allow links that stay inside
+		// the staging tree.
+		if link, ok := safeLink(target, hdr.Linkname); ok {
+			return os.Symlink(link, target)
+		}
+		return fmt.Errorf("symlink %q escapa del directorio de extracción", hdr.Linkname)
 	}
 	f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode&0o777))
 	if err != nil {
@@ -459,6 +481,34 @@ func writeFileFromTar(target string, tr *tar.Reader, hdr *tar.Header) error {
 	defer f.Close()
 	_, err = io.Copy(f, tr)
 	return err
+}
+
+// safeLink reports whether linkname resolves inside dir (the directory
+// that will contain target), returning the link value to create.
+func safeLink(target, linkname string) (string, bool) {
+	if linkname == "" {
+		return "", false
+	}
+	// The link resolves relative to target's directory.
+	base := filepath.Dir(target)
+	resolved := linkname
+	if !filepath.IsAbs(linkname) {
+		resolved = filepath.Join(base, linkname)
+	} else {
+		// absolute linknames can never point inside the staging tree
+		return "", false
+	}
+	// Compare cleaned absolute paths: the resolved link must stay within
+	// the staging dir (which itself is a fresh, private temp dir).
+	absBase, err := filepath.Abs(base)
+	if err != nil {
+		return "", false
+	}
+	absLink := filepath.Clean(resolved)
+	if !strings.HasPrefix(absLink, absBase+string(filepath.Separator)) {
+		return "", false
+	}
+	return filepath.Clean(linkname), true
 }
 
 // unzipInto extracts a zip file into dir (replacing existing files). It
