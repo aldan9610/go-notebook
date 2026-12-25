@@ -12,7 +12,22 @@ Cuaderno de código al estilo de Jupyter/Colab que corre en tu propio servidor, 
 - **tmux**: cada celda puede ejecutarse dentro de una sesión de tmux (casilla «tmux» en la celda), o todas por defecto con `-tmux`.
 - **Explorador de archivos del servidor**: navegar, crear carpetas, subir, ver, editar, renombrar o mover y borrar archivos de todo el sistema de archivos del servidor.
 - **zrok**: compartir la interfaz (pública o privada) al arrancar y exponer servicios locales desde el panel «Compartir».
+- **Servidor MCP** en `POST /mcp`: agentes de IA crean y editan cuadernos, ejecutan celdas, leen la salida y operan el explorador de archivos (JSON-RPC 2.0, 12 herramientas).
 - **Sin CDN**: HTMX, Alpine.js, CodeMirror, xterm.js y el CSS van embebidos en el binario. Las dependencias Go están en `vendor/`.
+
+## Capturas
+
+La interfaz con el cuaderno de bienvenida tras ejecutar la primera celda; a la izquierda, el explorador de archivos del servidor con su tarjeta de sistema:
+
+![Cuaderno de bienvenida con la primera celda ejecutada y el explorador de archivos](docs/img/notebook.png)
+
+La salida de las celdas conserva los colores del terminal (código ANSI), como `ls --color` o cualquier programa que pinte en el terminal:
+
+![Celda bash con salida coloreada](docs/img/celdas-colores.png)
+
+El botón «Terminal» abre una terminal interactiva del servidor (PTY real sobre WebSocket, con varias pestañas):
+
+![Terminal interactiva del servidor sobre WebSocket](docs/img/terminal.png)
 
 ## Puesta en marcha
 
@@ -74,6 +89,40 @@ Otras variables: `NB_SHELL` (shell de las celdas Bash y de la terminal), `NB_PYT
 
 Las celdas, la terminal y el explorador de archivos trabajan con los permisos del usuario que ejecuta la aplicación. La interfaz no tiene inicio de sesión: si escuchas en otra dirección que `127.0.0.1`, o compartes la interfaz con zrok en modo público, el servidor exige que configures `-auth-token` (o `NB_AUTH_TOKEN`) y rechaza arrancar sin él — con el token configurado, toda petición debe llevarlo (`Authorization: Bearer …`, cabecera `NB-Token` o `?token=`). Aun así usa `-share private` o `-files-root` para reducir el alcance.
 
+## Servidor MCP (agentes IA)
+
+La aplicación incluye un servidor [MCP](https://modelcontextprotocol.io) (Model Context Protocol) en `POST /mcp`, con transporte «Streamable HTTP» sin estado: cada petición es un mensaje JSON-RPC 2.0 y la respuesta vuelve como `application/json`. Así, un agente de IA puede usar el cuaderno como una herramienta más: crear cuadernos, escribir celdas, ejecutarlas, esperar la salida y trabajar con los archivos del servidor.
+
+Herramientas expuestas (12): `list_notebooks`, `get_notebook`, `create_notebook`, `delete_notebook`, `add_cell`, `update_cell`, `delete_cell`, `run_cell` (espera a que la celda termine y devuelve salida y código de salida), `list_files`, `read_file`, `write_file` y `server_status`.
+
+Configuración de ejemplo para un cliente MCP (formato habitual de Claude Desktop y otros):
+
+```json
+{
+  "mcpServers": {
+    "go-notebook": {
+      "type": "http",
+      "url": "http://127.0.0.1:7400/mcp",
+      "headers": { "Authorization": "Bearer TU_NB_AUTH_TOKEN" }
+    }
+  }
+}
+```
+
+El endpoint pasa por los mismos middlewares que el resto de la aplicación: si configuras `-auth-token`, los agentes deben llevar el token en `Authorization: Bearer …`, en la cabecera `NB-Token` o en `?token=`. Sin token configurado, el MCP solo es alcanzable desde la máquina donde corre el binario (escucha en `127.0.0.1` por defecto).
+
+Prueba rápida sin cliente MCP:
+
+```bash
+# 1) handshake
+curl -s http://127.0.0.1:7400/mcp -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"0"}}}'
+
+# 2) listar los cuadernos del servidor
+curl -s http://127.0.0.1:7400/mcp -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_notebooks","arguments":{}}}'
+```
+
 ## Compilación
 
 Requiere Go 1.27 o posterior. Las dependencias Go están en `vendor/`, así que el binario se compila sin red:
@@ -109,8 +158,9 @@ internal/tmuxsrv/    ejecución de celdas dentro de tmux
 internal/terminal/   sesiones PTY de la terminal del navegador
 internal/filesrv/    operaciones sobre el sistema de archivos
 internal/zroksvc/    integración con el SDK de zrok
-internal/web/        Fiber v3: interfaz, API y recursos estáticos embebidos
+internal/web/        Fiber v3: interfaz, API, endpoint MCP y recursos estáticos embebidos
 internal/sysinfo/    datos del servidor mostrados en el panel
+docs/img/            capturas del README
 web/                 fuentes del CSS y herramientas de compilación
 integration/         tests de integración
 vendor/              dependencias Go vendoreadas
