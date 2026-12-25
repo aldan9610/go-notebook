@@ -211,6 +211,10 @@ func (s *Server) Setup() *fiber.App {
 	s.registerZrokRoutes(app)
 	s.registerTerminalRoutes(app)
 	s.registerRuntimeRoutes(app)
+	// MCP para agentes IA: POST /mcp con JSON-RPC (mcp.go). Detrás de los
+	// mismos guards que el resto: authGuard cubre el token y originGuard
+	// deja pasar a los clientes sin cabecera Origin.
+	s.registerMCP(app)
 	return app
 }
 
