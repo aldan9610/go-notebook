@@ -17,7 +17,6 @@ mkdirSync(join(out, 'css'), { recursive: true });
 
 const files = {
   'htmx.org/dist/htmx.min.js': 'htmx.min.js',
-  'alpinejs/dist/cdn.min.js': 'alpine.min.js',
   'marked/marked.min.js': 'marked.min.js',
   'dompurify/dist/purify.min.js': 'purify.min.js',
   'codemirror/lib/codemirror.js': 'codemirror.min.js',

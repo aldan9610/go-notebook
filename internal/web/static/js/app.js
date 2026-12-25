@@ -288,10 +288,11 @@
   // completes it, the way Jupyter does.
   let mArmedUntil = 0;
 
-  // Alpine loads after this script: shortcuts touching its store must not
-  // throw (and swallow the event) before that.
+  // Shortcuts read the UI store through this helper. Unlike Alpine, the
+  // store exists as soon as this script finishes evaluating, so no key can
+  // slip through while the store initializes.
   function uiStore() {
-    return window.Alpine && Alpine.store('ui');
+    return ui;
   }
 
   document.addEventListener(
@@ -311,6 +312,14 @@
       if (inTerminal()) return;
       const tag = (ev.target.tagName || '').toLowerCase();
       const typing = tag === 'input' || tag === 'textarea' || tag === 'select';
+
+      if (typing && ev.target.id === 'nb-name' && ev.key === 'Enter') {
+        // the rename input saves on blur; Enter blurs it (the old htmx
+        // keyup filter compiled with eval, which the CSP forbids)
+        ev.preventDefault();
+        ev.target.blur();
+        return;
+      }
 
       if (mod && key === 'm') {
         ev.preventDefault();
@@ -342,10 +351,11 @@
         return;
       }
       if (ev.key === 'Escape') {
-        const ui = uiStore();
-        if (ui) {
-          ui.modal = false;
-          ui.newNotebook = false;
+        const st = uiStore();
+        if (st && (st.modal || st.newNotebook)) {
+          st.modal = false;
+          st.newNotebook = false;
+          renderUI();
         }
       }
     },
@@ -376,17 +386,26 @@
       delete sec.dataset.new;
       requestAnimationFrame(() => focusCell(sec.dataset.cell));
     });
-    if (target.id === 'modal-box') Alpine.store('ui').modal = true;
+    if (target.id === 'modal-box') {
+      ui.modal = true;
+      renderUI();
+    }
     if (target.id === 'cell-order') applyCellOrder(target);
     $$('[data-close-modal]', target).forEach((btn) => {
       if (btn.dataset.bound) return;
       btn.dataset.bound = '1';
       if (btn.tagName === 'FORM' || btn.tagName === 'INPUT') {
         btn.addEventListener('htmx:afterRequest', (e) => {
-          if (e.detail.successful) Alpine.store('ui').modal = false;
+          if (e.detail.successful) {
+            ui.modal = false;
+            renderUI();
+          }
         });
       } else {
-        btn.addEventListener('click', () => (Alpine.store('ui').modal = false));
+        btn.addEventListener('click', () => {
+          ui.modal = false;
+          renderUI();
+        });
       }
     });
     $$('[data-toggle-editor]', target).forEach((btn) => {
@@ -495,7 +514,8 @@
   // File explorer dialog helpers
   // ------------------------------------------------------------------
   function closeModal() {
-    Alpine.store('ui').modal = false;
+    ui.modal = false;
+    renderUI();
   }
 
   // ------------------------------------------------------------------
@@ -516,7 +536,7 @@
   function createTerminal(attach) {
     const hosts = $('#term-hosts');
     if (!hosts) return;
-    const ui = Alpine.store('ui').term;
+    const st = ui.term;
     const id = attach || 'term-' + ++termSeq;
     let ws;
     try {
@@ -560,8 +580,9 @@
         if (msg.type === 'ready') {
           const t = terms.get(id);
           if (t) t.title = msg.id;
-          const tab = ui.tabs.find((t) => t.id === id);
+          const tab = st.tabs.find((t) => t.id === id);
           if (tab) tab.title = msg.id;
+          renderTermTabs();
         } else if (msg.type === 'exit') {
           term.writeln('\r\n\x1b[90m[sesión terminada]\x1b[0m');
         } else if (msg.type === 'error') {
@@ -583,11 +604,12 @@
     terms.set(id, { term, fit, ws, host, title: '', closing: false });
     // only the active host is displayed; xterm cannot focus a hidden host
     terms.forEach((t, tid) => t.host.classList.toggle('active', tid === id));
-    ui.tabs.push({ id, title: 'shell' });
-    ui.active = id;
-    ui.open = true;
-    // the drawer is still display:none until Alpine reacts to ui.open, and a
-    // hidden textarea cannot take the focus: fit and focus once it is shown
+    st.tabs.push({ id, title: 'shell' });
+    st.active = id;
+    st.open = true;
+    renderUI();
+    // the drawer only becomes visible through renderUI, and a hidden
+    // textarea cannot take the focus: fit and focus once it is shown
     const focusTerm = () => {
       try {
         fit.fit();
@@ -601,9 +623,10 @@
   }
 
   function activateTerminal(id) {
-    const ui = Alpine.store('ui').term;
-    ui.active = id;
+    const st = ui.term;
+    st.active = id;
     terms.forEach((t, tid) => t.host.classList.toggle('active', tid === id));
+    renderTermTabs();
     const t = terms.get(id);
     if (!t) return;
     requestAnimationFrame(() => {
@@ -617,7 +640,7 @@
   }
 
   function closeTerminal(id) {
-    const ui = Alpine.store('ui').term;
+    const st = ui.term;
     const t = terms.get(id);
     if (!t) return;
     t.closing = true;
@@ -626,12 +649,13 @@
     t.term.dispose();
     t.host.remove();
     terms.delete(id);
-    ui.tabs = ui.tabs.filter((tab) => tab.id !== id);
-    if (ui.active === id) {
-      ui.active = ui.tabs.length ? ui.tabs[ui.tabs.length - 1].id : null;
-      if (ui.active) activateTerminal(ui.active);
+    st.tabs = st.tabs.filter((tab) => tab.id !== id);
+    if (st.active === id) {
+      st.active = st.tabs.length ? st.tabs[st.tabs.length - 1].id : null;
+      if (st.active) activateTerminal(st.active);
     }
-    if (!ui.tabs.length) ui.open = false;
+    if (!st.tabs.length) st.open = false;
+    renderUI();
   }
 
   function refreshTerminals() {
@@ -645,41 +669,178 @@
   }
 
   // ------------------------------------------------------------------
-  // Alpine store
+  // UI store
   // ------------------------------------------------------------------
-  document.addEventListener('alpine:init', () => {
-    window.__alpineInited = true;
-    Alpine.store('ui', {
-      sidebar: window.innerWidth >= 1024,
-      panel: 'files',
-      modal: false,
-      newNotebook: false,
-      term: {
-        open: false,
-        tabs: [],
-        active: null,
-        create() {
-          createTerminal();
-        },
-        activate(id) {
-          activateTerminal(id);
-        },
-        close(id) {
-          closeTerminal(id);
-        },
-        hide() {
-          this.open = false;
-        },
-        toggle() {
-          if (this.open) this.hide();
-          else if (this.tabs.length) {
-            this.open = true;
-            if (this.active) activateTerminal(this.active);
-          } else createTerminal();
-        },
+  // Vanilla replacement for Alpine: the app ships with CSP script-src
+  // 'self', which forbids the eval Alpine needs to compile its directive
+  // expressions, so its handlers silently did nothing. The store is a
+  // plain object; renderUI mirrors the state into the DOM and bindUI
+  // wires every [data-ui] hook through a delegated listener (it survives
+  // HTMX swaps of the toolbar, menus and panels).
+  const ui = (window.nb.ui = {
+    sidebar: window.innerWidth >= 1024,
+    panel: 'files',
+    modal: false,
+    newNotebook: false,
+    term: {
+      open: false,
+      tabs: [],
+      active: null,
+      create() {
+        createTerminal();
+        renderUI();
       },
-    });
+      activate(id) {
+        activateTerminal(id);
+        renderUI();
+      },
+      close(id) {
+        closeTerminal(id);
+        renderUI();
+      },
+      hide() {
+        this.open = false;
+        renderUI();
+      },
+      toggle() {
+        if (this.open) this.hide();
+        else if (this.tabs.length) {
+          this.open = true;
+          if (this.active) activateTerminal(this.active);
+        } else createTerminal();
+        renderUI();
+      },
+    },
   });
+
+  // display:'' restores whatever the stylesheet says, display:'none' is
+  // what x-show used to inline on the same elements.
+  function show(el, on) {
+    if (el) el.style.display = on ? '' : 'none';
+  }
+
+  function renderUI() {
+    const sidebar = $('#sidebar');
+    if (sidebar) {
+      show(sidebar, ui.sidebar);
+      sidebar.classList.toggle('open', ui.sidebar);
+    }
+    show($('#sidebar-backdrop'), ui.sidebar);
+    $$('#sidebar-tabs [data-ui]').forEach((b) => {
+      const id = b.dataset.ui;
+      b.classList.toggle('active', id === 'panel-' + ui.panel || id === 'panel-' + ui.panel + '-tab');
+    });
+    show($('#panel-files'), ui.panel === 'files');
+    show($('#panel-zrok'), ui.panel === 'zrok');
+    const shareBtn = $('#share-btn');
+    if (shareBtn) shareBtn.classList.toggle('btn-active', ui.panel === 'zrok');
+    const shareModal = $('#modal-share');
+    if (shareModal) {
+      show(shareModal, ui.modal);
+      shareModal.classList.toggle('open', ui.modal);
+    }
+    const newModal = $('#modal-new');
+    if (newModal) {
+      show(newModal, ui.newNotebook);
+      newModal.classList.toggle('open', ui.newNotebook);
+    }
+    show($('.term-drawer'), ui.term.open);
+    renderTermTabs();
+  }
+
+  // The dynamic terminal tabs are rebuilt on every render: a handful of
+  // buttons per session, cheaper and simpler than diffing.
+  function renderTermTabs() {
+    const bar = $('.term-tabs');
+    if (!bar) return;
+    $$('.term-tab[data-tab-id]', bar).forEach((b) => b.remove());
+    const ref = bar.querySelector('.term-tab.new');
+    ui.term.tabs.forEach((t) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'term-tab';
+      b.dataset.tabId = t.id;
+      if (t.id === ui.term.active) b.classList.add('active');
+      const label = document.createElement('span');
+      label.textContent = t.title || 'shell';
+      const x = document.createElement('span');
+      x.className = 'term-x';
+      x.textContent = '✕';
+      x.title = 'Cerrar terminal';
+      x.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        ui.term.close(t.id);
+      });
+      b.append(label, x);
+      b.addEventListener('click', () => ui.term.activate(t.id));
+      bar.insertBefore(b, ref);
+    });
+  }
+
+  const uiActions = {
+    'sidebar-toggle': () => {
+      ui.sidebar = !ui.sidebar;
+      renderUI();
+    },
+    'sidebar-close': () => {
+      ui.sidebar = false;
+      renderUI();
+    },
+    'panel-files': () => {
+      ui.panel = 'files';
+      renderUI();
+    },
+    'panel-zrok-tab': () => {
+      ui.panel = 'zrok';
+      renderUI();
+    },
+    // the header Compartir button also opens the sidebar (it may be hidden
+    // on narrow screens where the sidebar starts closed)
+    'panel-zrok': () => {
+      ui.panel = 'zrok';
+      ui.sidebar = true;
+      renderUI();
+    },
+    'term-toggle': () => ui.term.toggle(),
+    'term-create': () => ui.term.create(),
+    'term-hide': () => ui.term.hide(),
+    'new-notebook': () => {
+      ui.newNotebook = true;
+      renderUI();
+      const input = $('#nb-new-name');
+      if (input) input.focus();
+    },
+    'new-notebook-close': () => {
+      ui.newNotebook = false;
+      renderUI();
+    },
+    'modal-close': () => {
+      ui.modal = false;
+      renderUI();
+    },
+  };
+
+  function bindUI() {
+    document.addEventListener('click', (ev) => {
+      const el = ev.target.closest('[data-ui]');
+      if (el) {
+        const action = uiActions[el.dataset.ui];
+        if (action) {
+          ev.preventDefault();
+          action();
+        }
+        return;
+      }
+      // buttons inside <details> menus close the menu after their htmx
+      // request is queued (the toolbar ▾ dropdown)
+      const closer = ev.target.closest('[data-details-close]');
+      if (closer) {
+        const det = closer.closest('details');
+        if (det) det.open = false;
+      }
+    });
+    renderUI();
+  }
 
   // ------------------------------------------------------------------
   // Theme and startup
@@ -716,10 +877,8 @@
   document.addEventListener('DOMContentLoaded', () => {
     syncTopbarHeight();
     initTheme();
+    bindUI();
     enhance(document);
-    // Alpine (loaded after app.js) has already started and dispatched
-    // alpine:init; start it here only if that build deferred the start.
-    if (window.Alpine && !window.__alpineInited) Alpine.start();
     // Terminal sessions outlive the websocket that opened them: reattach
     // to whatever the server still holds so a reload does not orphan
     // shells the user left running.

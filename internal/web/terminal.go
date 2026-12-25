@@ -157,16 +157,22 @@ func (s *Server) serveTerminalWS(conn *fasthttpws.Conn, id string, cols, rows ui
 
 	// fasthttpws connections are not safe for concurrent writers, and
 	// pumpTerminal streams binary frames while this loop emits control
-	// messages: serialize every write through one mutex.
+	// messages: serialize every write through one mutex. A write can also
+	// race the framework closing the connection (the client closes while
+	// the PTY is exiting and both sides emit "exit"): fasthttp ws panics
+	// on that closed conn instead of returning an error, so every write
+	// shields itself.
 	var wmu sync.Mutex
 	writeJSON := func(ctl wsControl) {
 		wmu.Lock()
 		defer wmu.Unlock()
+		defer func() { _ = recover() }()
 		_ = conn.WriteJSON(ctl)
 	}
 	writeBinary := func(b []byte) error {
 		wmu.Lock()
 		defer wmu.Unlock()
+		defer func() { _ = recover() }()
 		return conn.WriteMessage(fasthttpws.BinaryMessage, b)
 	}
 

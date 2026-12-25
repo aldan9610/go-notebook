@@ -10,7 +10,6 @@
   "dependencies": {
     "@xterm/addon-fit": "0.10.0",
     "@xterm/xterm": "5.5.0",
-    "alpinejs": "3.17.6",
     "codemirror": "5.65.21",
     "daisyui": "4.12.24",
     "dompurify": "3.5.1",
